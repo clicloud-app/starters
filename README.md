@@ -9,6 +9,7 @@ public repository `clicloud-app/starters`; each template points at one subfolder
 | `fastapi` | FastAPI + Postgres | A Python API with a `/items` endpoint stored in Postgres |
 | `discord-bot` | Discord bot | A discord.js bot that answers `/ping`, with a small health endpoint |
 | `cron-worker` | Cron worker | A Python job CLI runs on a schedule, with a small health endpoint |
+| `aerodrome-watcher` | Aerodrome position watcher | Watches Aerodrome positions on Base and alerts on Telegram or Discord when one goes out of range (read-only) |
 | `landing-page` | Landing page | A one-page site (plain HTML and CSS) served by a tiny Node server |
 | `waitlist` | Waitlist + Postgres | A sign-up page saving emails to Postgres, with `/admin` and CSV download |
 | `saas` | SaaS starter | Next.js and Postgres with CLI sign-in (emailed codes), private notes per person, and a welcome email |
