@@ -1,41 +1,53 @@
-# Aerodrome position watcher
+# Aerodrome Scout
 
-Watches your Aerodrome positions on Base around the clock and tells you when something changes:
+An agent that watches Aerodrome on Base around the clock, sells what it knows to other agents, and shows how much of its own hosting that pays for.
 
-- **Out of range / back in range** for concentrated-liquidity (Slipstream) positions.
-- **New positions and closed ones.**
-- **Emissions to claim**, once a position's unclaimed emissions pass an amount you choose.
-- **A daily summary** of every position: value, range, APR, unclaimed fees and emissions.
+- **Scouts the pools:** the best pools by APR, TVL, volume or emissions (ignoring pools with little liquidity), and posts when a pool appears, emissions switch on or off, or an APR doubles.
+- **Watches positions** (optional): out of range / back in range, new and closed positions, emissions to claim, and a daily summary.
+- **Sells its data** through CLI: a paid API (`/api/opportunities`, `/api/pools/<address>`, `/api/wallets/<address>`) and three MCP tools (`aerodrome_top_pools`, `aerodrome_pool`, `aerodrome_wallet_positions`). Callers pay per call over x402; the money lands as the project's credit.
+- **Shows its scoreboard:** the page leads with what it earned from paid calls against what its hosting cost, its runway, and a live feed of alerts and paid calls.
 
-Alerts go to Telegram and/or Discord. The service URL shows a live status page (`/`) and the same data as JSON (`/api/positions`).
+It's **read-only**. It reads Aerodrome through Aerodrome's [Sugar SDK](https://github.com/velodrome-finance/sugar-sdk) and never holds a key.
 
-It's **read-only**. It reads positions through Aerodrome's [Sugar SDK](https://github.com/velodrome-finance/sugar-sdk) and never holds a key, so it can't move anything.
+## Sell its data
+
+In the service on CLI:
+
+1. **Paid API:** add paid routes for `/api/opportunities`, `/api/pools/*` and `/api/wallets/*` (for example $0.01 a call). Or ask your agent: `PUT /v1/services/<id>/paywall`.
+2. **MCP tools:** turn on MCP at path `/mcp` with a price per tool (for example $0.02). Agents connect to the gateway URL CLI gives you, not the app; the app refuses calls that don't come through it.
+3. **Scoreboard:** set `CLI_API_KEY` to a CLI API key with only the **read** scope. The template already fills in `CLI_PROJECT_ID` and `CLI_SERVICE_ID`.
 
 ## Settings
 
 | Variable | |
 |---|---|
-| `WALLETS` | Base addresses to watch, separated by commas. Required. |
-| `SUGAR_RPC_URI_8453` | A Base RPC URL. Recommended: the public one is rate-limited. |
-| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Telegram alerts. Make a bot with @BotFather, message it once, then get the chat id from `https://api.telegram.org/bot<token>/getUpdates`. |
-| `DISCORD_WEBHOOK_URL` | Discord alerts. Channel settings → Integrations → Webhooks. |
-| `CHECK_EVERY_MINUTES` | How often to look. Default 10. |
-| `SUMMARY_HOUR_UTC` | Hour for the daily summary, 0–23. Default 13. `off` for none. |
+| `WALLETS` | Base addresses whose positions to watch, comma-separated. Optional. |
+| `SCOUT` | `off` to only watch positions. On by default. |
+| `SUGAR_RPC_URI_8453` | A Base RPC URL. Recommended: the public one is rate-limited, and a pool scan makes many calls. |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Telegram alerts (a chat or a channel the bot posts in). |
+| `DISCORD_WEBHOOK_URL` | Discord alerts. |
+| `CHECK_EVERY_MINUTES` | How often to look at positions. Default 10. |
+| `SCAN_EVERY_MINUTES` | How often to scan every pool. Default 15. |
+| `MIN_TVL` | Ignore pools with less liquidity than this, in dollars. Default 50000. |
+| `SUMMARY_HOUR_UTC` | Hour for the daily positions summary, 0–23. Default 13. `off` for none. |
 | `EMISSIONS_ALERT_USD` | Alert when a position's unclaimed emissions pass this many dollars. |
-| `PAGE_KEY` | If set, the status page needs `?key=<PAGE_KEY>`. Positions are public on-chain anyway, but this keeps the page to you. |
+| `CLI_API_KEY` | Read-only CLI API key for the scoreboard. |
+| `CLI_PROJECT_ID`, `CLI_SERVICE_ID` | This app's project and service on CLI (`${{watcher.PROJECT_ID}}`, `${{watcher.ID}}`). |
+| `PAGE_KEY` | If set, the page and `/api/positions` need `?key=<PAGE_KEY>`. The paid API and MCP don't. |
 
 ## Run it yourself
 
 ```
 pip install -r requirements.txt
-WALLETS=0xYourAddress python app.py
+python app.py
 ```
 
-Tests (no network): `python -m unittest test_watcher.py`
+Tests (no network): `python -m unittest test_watcher.py test_scout.py`
 
 ## Change it
 
-- `watcher.py` decides what counts as news and how messages read. Start here.
-- `chain.py` reads positions through Sugar.
-- `notify.py` sends messages.
-- `app.py` runs the loop and the status page.
+- `scout.py` ranks pools and decides what pool news is worth posting.
+- `watcher.py` does the same for positions.
+- `mcp.py` is the MCP server: tools and their descriptions.
+- `cli_api.py` reads the scoreboard from CLI.
+- `chain.py` reads Aerodrome through Sugar; `notify.py` sends messages; `app.py` runs it all and serves the page.

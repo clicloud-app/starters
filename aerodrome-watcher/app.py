@@ -1,8 +1,15 @@
-"""Aerodrome position watcher: looks at the watched wallets every few minutes, alerts when something
-changes, sends a daily summary, and serves a status page. Read-only: it never holds a key.
+"""Aerodrome Scout: watches Aerodrome on Base, alerts when something changes, sells what it knows to
+other agents over x402 (a paid route and paid MCP tools, through CLI), and shows on its page how much
+of its own hosting that pays for. Read-only: it never holds a key.
 
 Settings (environment variables):
-  WALLETS               comma-separated Base addresses to watch (required)
+  WALLETS               comma-separated Base addresses whose positions to watch (optional in scout mode)
+  SCOUT                 "off" to only watch positions; otherwise it also scans every pool
+  SCAN_EVERY_MINUTES    how often to scan the pools (default 15)
+  MIN_TVL               ignore pools with less liquidity than this, in dollars (default 50000)
+  CLI_API_KEY           a read-only CLI API key, for the scoreboard (earned vs. hosting)
+  CLI_PROJECT_ID, CLI_SERVICE_ID   this app's project and service (the template fills them in)
+  CLI_MCP_SECRET        set by CLI when MCP tools are turned on; calls without it are refused
   SUGAR_RPC_URI_8453    a Base RPC URL (recommended: the public one is rate-limited)
   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID   send alerts to Telegram
   DISCORD_WEBHOOK_URL   send alerts to Discord
@@ -25,7 +32,10 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import cli_api
+import mcp
 import notify
+from scout import pool_news, rank
 from watcher import changes, short, summary, usd
 
 ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
@@ -58,18 +68,30 @@ class Watch:
         self.checked_at: float | None = None
         self.error: str | None = None
         self.summary_day: str | None = None
+        self.scout = os.environ.get("SCOUT", "on").strip().lower() not in ("off", "0", "false", "no")
+        if not self.wallets and not self.scout:
+            raise SystemExit("Set WALLETS (Base addresses to watch), or leave scout mode on.")
+        self.scan_every = max(1.0, float(os.environ.get("SCAN_EVERY_MINUTES", "15")))
+        self.min_tvl = float(os.environ.get("MIN_TVL", "50000"))
+        self.pools: dict = {}
+        self.scanned_at: float | None = None
+        self.scan_error: str | None = None
+        self.feed: list[dict] = []
+        self.score: dict | None = None
+        self.score_at = 0.0
         self.load()
 
     def load(self) -> None:
         try:
             s = json.loads(state_path().read_text())
             self.now, self.checked_at, self.summary_day = s.get("now", {}), s.get("checked_at"), s.get("summary_day")
+            self.pools, self.scanned_at, self.feed = s.get("pools", {}), s.get("scanned_at"), s.get("feed", [])
         except (OSError, ValueError):
             pass
 
     def save(self) -> None:
         try:
-            state_path().write_text(json.dumps({"now": self.now, "checked_at": self.checked_at, "summary_day": self.summary_day}))
+            state_path().write_text(json.dumps({"now": self.now, "checked_at": self.checked_at, "summary_day": self.summary_day, "pools": self.pools, "scanned_at": self.scanned_at, "feed": self.feed[-40:]}))
         except OSError as e:
             print(f"Couldn't save state: {e}", flush=True)
 
@@ -90,53 +112,219 @@ class Watch:
             prev, first = self.now, self.checked_at is None
             self.now, self.checked_at, self.error = now, time.time(), None
         if first:
-            notify.send(f"Watching {len(now)} Aerodrome position{'s' if len(now) != 1 else ''} across {len(self.wallets)} wallet{'s' if len(self.wallets) != 1 else ''}.")
+            self.say(f"Watching {len(now)} Aerodrome position{'s' if len(now) != 1 else ''} across {len(self.wallets)} wallet{'s' if len(self.wallets) != 1 else ''}.")
         for msg in changes(prev, now, self.emissions_alert):
-            notify.send(msg)
+            self.say(msg)
         day = datetime.now(timezone.utc)
         if self.summary_hour is not None and day.hour >= self.summary_hour and self.summary_day != day.strftime("%Y-%m-%d"):
             self.summary_day = day.strftime("%Y-%m-%d")
             notify.send(summary(now, day))
         self.save()
 
+    def say(self, text: str) -> None:
+        """An alert: sent to Telegram/Discord and kept for the page's live feed."""
+        notify.send(text)
+        with self.lock:
+            self.feed.append({"at": time.time(), "text": text})
+            del self.feed[:-40]
+
+    def scan(self, read_pools=None) -> None:
+        """One pass over every pool. `read_pools` is chain.read_pools, swapped out in tests."""
+        if read_pools is None:
+            from chain import read_pools as chain_read_pools
+
+            read_pools = chain_read_pools
+        try:
+            pools = asyncio.run(read_pools())
+        except Exception as e:  # noqa: BLE001
+            self.scan_error = f"{type(e).__name__}: {e}"
+            print(f"Couldn't scan pools: {self.scan_error}", flush=True)
+            return
+        with self.lock:
+            prev, self.pools, self.scanned_at, self.scan_error = self.pools, pools, time.time(), None
+        for msg in pool_news(prev, pools, self.min_tvl):
+            self.say(msg)
+        self.save()
+
+    def scoreboard(self) -> dict | None:
+        """Earned vs. hosting, from CLI's API, at most every 5 minutes."""
+        if not cli_api.configured():
+            return None
+        if self.score is None or time.time() - self.score_at > 300:
+            try:
+                self.score, self.score_at = cli_api.scoreboard(), time.time()
+            except Exception as e:  # noqa: BLE001 - the page still works without it
+                print(f"Couldn't read the scoreboard: {e}", flush=True)
+                self.score_at = time.time()
+        return self.score
+
+    # What the paid tools answer (see mcp.py).
+    def top_pools(self, sort: str = "apr", limit: int = 10, min_tvl: float | None = None) -> dict:
+        with self.lock:
+            pools, at = dict(self.pools), self.scanned_at
+        return {"scannedAt": at, "sort": sort, "pools": rank(pools, limit, self.min_tvl if min_tvl is None else min_tvl, sort)}
+
+    def pool(self, address: str) -> dict | None:
+        with self.lock:
+            return self.pools.get(address.lower())
+
+    def wallet(self, address: str) -> dict:
+        from chain import read_wallet
+
+        return {"wallet": address, "positions": list(asyncio.run(read_wallet(address)).values())}
+
     def loop(self) -> None:
         while True:
-            self.look()
+            if self.wallets:
+                self.look()
             time.sleep(self.every * 60)
 
+    def scan_loop(self) -> None:
+        while True:
+            self.scan()
+            self.scoreboard()
+            time.sleep(self.scan_every * 60)
 
-def page(w: Watch) -> str:
+
+def ago(ts: float | None) -> str:
+    if not ts:
+        return "not yet"
+    m = int((time.time() - ts) // 60)
+    return "just now" if m < 1 else f"{m} min ago" if m < 60 else f"{m // 60} h ago" if m < 1440 else datetime.fromtimestamp(ts, timezone.utc).strftime("%b %d")
+
+
+def kind_text(p: dict) -> str:
+    kind = "concentrated" if p["cl"] else "basic"
+    return kind if p.get("fee") is None else f"{kind} · {p['fee']:.2f}% fee"
+
+
+def money(x: float) -> str:
+    return f"${x:,.2f}" if x < 1000 else f"${x:,.0f}"
+
+
+CSS = """
+:root{--ink:#0c0f0d;--panel:#141915;--line:#243026;--text:#e9efe7;--mute:#8e9b8f;--earn:#7ee2a8;--cost:#f2b56b;--bad:#ff7b72}
+*{box-sizing:border-box}body{margin:0;background:var(--ink);color:var(--text);font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1040px;margin:0 auto;padding:40px 22px 64px}a{color:inherit}
+.top{display:flex;justify-content:space-between;align-items:baseline;gap:16px;flex-wrap:wrap;margin-bottom:28px}
+.top h1{margin:0;font-size:18px;font-weight:650;letter-spacing:.2px}.top p{margin:0;color:var(--mute);font-size:13px}
+.lede{font-size:clamp(24px,3.6vw,38px);line-height:1.2;font-weight:600;margin:0 0 26px;max-width:22ch}
+.lede b.e{color:var(--earn)}.lede b.c{color:var(--cost)}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:var(--line);border:1px solid var(--line);border-radius:14px;overflow:hidden;margin-bottom:12px}
+.stats div{background:var(--panel);padding:16px 18px}.stats dt{color:var(--mute);font-size:12.5px}.stats dd{margin:4px 0 0;font-size:24px;font-weight:650;font-variant-numeric:tabular-nums}
+.bar{height:8px;border-radius:99px;background:#1f2721;overflow:hidden;margin:0 0 40px}.bar i{display:block;height:100%;background:linear-gradient(90deg,var(--earn),#b7f5cf)}
+.cols{display:grid;grid-template-columns:1.35fr 1fr;gap:28px}h2{font-size:14px;font-weight:650;margin:0 0 12px;color:var(--mute)}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:9px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--mute);font-weight:500;font-size:12.5px}.n{text-align:right;font-variant-numeric:tabular-nums}.sub{color:var(--mute);font-size:12px}
+.ok{color:var(--earn)}.bad{color:var(--bad);font-weight:600}.note{color:var(--mute);font-size:13px;margin:12px 0 0}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#1b221c;padding:2px 6px;border-radius:6px}
+.feed{list-style:none;margin:0;padding:0}.feed li{padding:10px 0;border-bottom:1px solid var(--line);display:grid;grid-template-columns:68px 1fr;gap:10px}
+.feed time{color:var(--mute);font-size:12.5px;font-variant-numeric:tabular-nums}.feed .paid{color:var(--earn)}
+.err{background:#2a1716;border-radius:10px;padding:10px 14px;margin:0 0 20px}.empty{color:var(--mute)}
+section+section{margin-top:40px}footer{margin-top:48px;color:var(--mute);font-size:13px}
+@media (max-width:760px){.stats{grid-template-columns:repeat(2,1fr)}.cols{grid-template-columns:1fr}}
+"""
+
+
+def page(w: Watch, score: dict | None = None) -> str:
     with w.lock:
-        now, checked, err = dict(w.now), w.checked_at, w.error
-    rows = []
-    for p in sorted(now.values(), key=lambda p: -(p["value_usd"] or 0)):
-        state = "—" if not p["cl"] else ("<span class=ok>In range</span>" if p["in_range"] else "<span class=bad>Out of range</span>")
-        apr = f"{p['apr']:.1f}%" if p["apr"] is not None else "—"
-        name = f"{p['symbol']} #{p['id']}" if p["cl"] else p["symbol"]
-        rows.append(
-            "<tr>"
-            f"<td>{html.escape(name)}<div class=sub>{html.escape(short(p['wallet']))}{' · staked' if p['staked'] else ''}</div></td>"
-            f"<td>{state}</td><td class=n>{usd(p['value_usd'])}</td><td class=n>{apr}</td>"
-            f"<td class=n>{usd(p['fees_usd'])}<div class=sub>fees</div></td>"
-            f"<td class=n>{p['emissions']:,.2f} {html.escape(p['emissions_symbol'])}<div class=sub>{usd(p['emissions_usd'])}</div></td>"
-            "</tr>"
+        now, checked, err = dict(w.now), w.checked_at, w.error or w.scan_error
+        pools, scanned, feed = dict(w.pools), w.scanned_at, list(w.feed)
+    parts = []
+
+    # The scoreboard: what other agents paid it vs. what its hosting cost.
+    if score:
+        cover = score["cover"]
+        runway = "—" if score["runwayDays"] is None else f"{score['runwayDays']:,.0f} days"
+        parts.append(
+            f"<p class=lede>In the last {score['days']} days this agent earned <b class=e>{money(score['earned'])}</b> from other agents "
+            f"and spent <b class=c>{money(score['hosting'])}</b> on its own hosting.</p>"
+            "<dl class=stats>"
+            f"<div><dt>Earned from paid calls</dt><dd>{money(score['earned'])}</dd></div>"
+            f"<div><dt>Hosting cost</dt><dd>{money(score['hosting'])}</dd></div>"
+            f"<div><dt>Hosting it covers</dt><dd>{'—' if cover is None else f'{cover * 100:,.0f}%'}</dd></div>"
+            f"<div><dt>Runway at today's pace</dt><dd>{runway}</dd></div>"
+            "</dl>"
+            f"<div class=bar role=img aria-label=\"Covers {0 if cover is None else min(cover, 1) * 100:.0f}% of its hosting\"><i style=\"width:{0 if cover is None else min(cover, 1) * 100:.0f}%\"></i></div>"
         )
-    when = datetime.fromtimestamp(checked, timezone.utc).strftime("%H:%M UTC, %b %d") if checked else "not yet"
-    sends = ", ".join(notify.configured()) or "the logs only (add Telegram or Discord to get alerts)"
-    body = (
-        f"<table><thead><tr><th>Position</th><th>Range</th><th class=n>Value</th><th class=n>APR</th><th class=n>Unclaimed</th><th class=n>Emissions</th></tr></thead><tbody>{''.join(rows)}</tbody></table>"
-        if rows
-        else "<p class=empty>No positions found for these wallets yet.</p>"
+        for c in score.get("recent", []):
+            feed.append({"at": (c.get("at") or 0) / 1000, "text": f"Paid call: {money(c['amount'])} from {short(c['payer'])} for {c['path']}", "paid": True})
+
+    # Best pools: a free preview; the full list is the paid API.
+    best = rank(pools, 5, w.min_tvl, "apr") if pools else []
+    rows = "".join(
+        f"<tr><td>{html.escape(p['symbol'])}<div class=sub>{kind_text(p)}</div></td>"
+        f"<td class=n>{p['apr']:,.1f}%</td><td class=n>{usd(p['tvl'])}</td><td class=n>{usd(p['emissionsPerDay'])}<div class=sub>{html.escape(p['emissionsToken'])}/day</div></td></tr>"
+        for p in best
     )
+    pools_html = (
+        f"<table><thead><tr><th>Pool</th><th class=n>APR</th><th class=n>TVL</th><th class=n>Emissions</th></tr></thead><tbody>{rows}</tbody></table>"
+        if rows
+        else "<p class=empty>Scanning Aerodrome's pools…</p>"
+    )
+    feed.sort(key=lambda f: f["at"], reverse=True)
+    items = "".join(f"<li><time>{ago(f['at'])}</time><span class={'paid' if f.get('paid') else ''}>{html.escape(f['text'])}</span></li>" for f in feed[:14])
+    if w.scout:
+        parts.append(
+            "<div class=cols><section><h2>Best pools right now</h2>" + pools_html +
+            f"<p class=note>Scanned {ago(scanned)}. The full list, any pool, and any wallet's positions: <code>GET /api/opportunities</code> (paid per call over x402), or the MCP tools for agents.</p></section>"
+            f"<section><h2>Live</h2>{'<ul class=feed>' + items + '</ul>' if items else '<p class=empty>Alerts and paid calls show up here.</p>'}</section></div>"
+        )
+
+    # Watched positions.
+    if w.wallets:
+        prow = []
+        for p in sorted(now.values(), key=lambda p: -(p["value_usd"] or 0)):
+            state = "—" if not p["cl"] else ("<span class=ok>In range</span>" if p["in_range"] else "<span class=bad>Out of range</span>")
+            apr = f"{p['apr']:.1f}%" if p["apr"] is not None else "—"
+            name = f"{p['symbol']} #{p['id']}" if p["cl"] else p["symbol"]
+            prow.append(
+                "<tr>"
+                f"<td>{html.escape(name)}<div class=sub>{html.escape(short(p['wallet']))}{' · staked' if p['staked'] else ''}</div></td>"
+                f"<td>{state}</td><td class=n>{usd(p['value_usd'])}</td><td class=n>{apr}</td>"
+                f"<td class=n>{usd(p['fees_usd'])}<div class=sub>fees</div></td>"
+                f"<td class=n>{p['emissions']:,.2f} {html.escape(p['emissions_symbol'])}<div class=sub>{usd(p['emissions_usd'])}</div></td>"
+                "</tr>"
+            )
+        ptable = (
+            f"<table><thead><tr><th>Position</th><th>Range</th><th class=n>Value</th><th class=n>APR</th><th class=n>Unclaimed</th><th class=n>Emissions</th></tr></thead><tbody>{''.join(prow)}</tbody></table>"
+            if prow
+            else "<p class=empty>No positions found for these wallets yet.</p>"
+        )
+        parts.append(f"<section><h2>Watched positions · checked {ago(checked)}</h2>{ptable}</section>")
+
+    sends = ", ".join(notify.configured()) or "the logs"
+    title = "Aerodrome Scout" if w.scout else "Aerodrome positions"
     return f"""<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-<meta http-equiv=refresh content=60><title>Aerodrome positions</title><style>
-body{{font:15px/1.5 system-ui,sans-serif;margin:0;background:#0d1117;color:#e6edf3}}main{{max-width:960px;margin:0 auto;padding:32px 20px}}
-h1{{font-size:22px;margin:0 0 4px}}.meta{{color:#8b949e;margin:0 0 24px}}table{{width:100%;border-collapse:collapse}}
-th,td{{text-align:left;padding:10px 8px;border-bottom:1px solid #21262d;vertical-align:top}}th{{color:#8b949e;font-weight:500;font-size:13px}}
-.n{{text-align:right;font-variant-numeric:tabular-nums}}.sub{{color:#8b949e;font-size:12px}}.ok{{color:#3fb950}}.bad{{color:#f85149;font-weight:600}}
-.err{{background:#3d1d20;border-radius:8px;padding:10px 14px;margin:0 0 20px}}.empty{{color:#8b949e}}</style></head><body><main>
-<h1>Aerodrome positions</h1><p class=meta>{len(w.wallets)} wallet{'s' if len(w.wallets) != 1 else ''} · checked {when}, every {w.every:g} min · alerts go to {html.escape(sends)}. Read-only: this never holds a key.</p>
-{f'<p class=err>The last check failed: {html.escape(err)}. It tries again in a few minutes.</p>' if err else ''}{body}</main></body></html>"""
+<meta http-equiv=refresh content=60><title>{title}</title><style>{CSS}</style></head><body><main>
+<header class=top><h1>{title}</h1><p>An agent on Aerodrome · alerts to {html.escape(sends)} · read-only, never holds a key</p></header>
+{f'<p class=err>The last check failed: {html.escape(err)}. It tries again in a few minutes.</p>' if err else ''}{''.join(parts)}
+<footer>Runs on CLI and pays its way over x402: other agents pay per call, and that pays for its hosting.</footer></main></body></html>"""
+
+
+def api(w: Watch, path: str, query: str) -> tuple[int, dict]:
+    """The data API. CLI's paywall charges for these paths (see the README); the app just answers."""
+    from urllib.parse import parse_qs
+
+    q = {k: v[-1] for k, v in parse_qs(query).items()}
+    if path == "/api/opportunities":
+        try:
+            limit, min_tvl = int(q.get("limit", 10)), float(q.get("min_tvl", w.min_tvl))
+        except ValueError:
+            return 400, {"error": "limit and min_tvl must be numbers"}
+        return 200, w.top_pools(q.get("sort", "apr"), limit, min_tvl)
+    if path.startswith("/api/pools/"):
+        addr = path.rsplit("/", 1)[-1]
+        if not ADDRESS.match(addr):
+            return 400, {"error": "Use /api/pools/0x… with a pool address"}
+        found = w.pool(addr)
+        return (200, found) if found else (404, {"error": "No Aerodrome pool at that address"})
+    if path.startswith("/api/wallets/"):
+        addr = path.rsplit("/", 1)[-1]
+        if not ADDRESS.match(addr):
+            return 400, {"error": "Use /api/wallets/0x… with a Base address"}
+        return 200, w.wallet(addr)
+    return 404, {"error": "Not found"}
 
 
 def serve(w: Watch) -> None:
@@ -145,17 +333,38 @@ def serve(w: Watch) -> None:
             path, _, query = self.path.partition("?")
             if path == "/health":
                 return self.reply(200, "application/json", b'{"ok": true}')
+            if path.startswith(("/api/opportunities", "/api/pools/", "/api/wallets/")):
+                try:
+                    code, data = api(w, path, query)
+                except Exception as e:  # noqa: BLE001
+                    code, data = 502, {"error": f"Couldn't read Aerodrome: {type(e).__name__}"}
+                return self.reply(code, "application/json", json.dumps(data).encode())
             need = os.environ.get("PAGE_KEY")
             if need and f"key={need}" not in query.split("&"):
                 return self.reply(401, "text/plain", b"Add ?key= with this watcher's PAGE_KEY to see it.")
-            self.path = path
-            if self.path == "/api/positions":
+            if path == "/api/positions":
                 with w.lock:
                     data = {"checkedAt": w.checked_at, "error": w.error, "positions": list(w.now.values())}
                 return self.reply(200, "application/json", json.dumps(data).encode())
-            if self.path in ("/", "/index.html"):
-                return self.reply(200, "text/html; charset=utf-8", page(w).encode())
+            if path == "/api/scoreboard":
+                return self.reply(200, "application/json", json.dumps(w.scoreboard()).encode())
+            if path in ("/", "/index.html"):
+                return self.reply(200, "text/html; charset=utf-8", page(w, w.scoreboard()).encode())
             return self.reply(404, "text/plain", b"Not found")
+
+        def do_POST(self):
+            if self.path.partition("?")[0] != "/mcp":
+                return self.reply(404, "text/plain", b"Not found")
+            if not mcp.authorized(self.headers):
+                return self.reply(403, "application/json", b'{"error": "Call the tools through CLI\'s MCP gateway"}')
+            try:
+                msg = json.loads(self.rfile.read(int(self.headers.get("content-length") or 0)) or b"{}")
+            except ValueError:
+                return self.reply(400, "application/json", b'{"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "Parse error"}}')
+            out = [r for r in (mcp.handle(m, w) for m in msg) if r] if isinstance(msg, list) else mcp.handle(msg, w)
+            if not out:
+                return self.reply(202, "application/json", b"")
+            return self.reply(200, "application/json", json.dumps(out).encode())
 
         def reply(self, code: int, kind: str, body: bytes) -> None:
             self.send_response(code)
@@ -173,4 +382,6 @@ def serve(w: Watch) -> None:
 if __name__ == "__main__":
     watch = Watch()
     threading.Thread(target=watch.loop, daemon=True).start()
+    if watch.scout:
+        threading.Thread(target=watch.scan_loop, daemon=True).start()
     serve(watch)
