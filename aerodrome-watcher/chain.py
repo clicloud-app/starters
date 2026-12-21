@@ -74,7 +74,10 @@ async def _apaginate(self, f):
 
 async def _get_prices(self, tokens, max_retries: int = 3):
     """Sugar's price read, as plain calls a few at a time (see _apaginate for why)."""
-    request_tokens = self.get_price_request_tokens(list(tokens))
+    # Sugar only prices tokens it marks listed or emerging, and on Base that leaves out nearly everything
+    # (USDC and AERO included), so every APR and emission came out as 0. Price every token instead: the
+    # oracle returns 0 for the ones it can't route, which is the same as not asking.
+    request_tokens = list({t.token_address: t for t in tokens}.values())
     size = self.settings.price_batch_size
     chunks = [request_tokens[i : i + size] for i in range(0, len(request_tokens), size)]
     connectors = self.get_price_connectors()
