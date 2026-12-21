@@ -320,6 +320,7 @@ _V3_FACTORIES = [a.strip() for a in (os.environ.get("SLIPSTREAM_FACTORIES") or "
 _AERO = "0x940181a94A35A4569E4529A3CDfB74e38FD98631"
 _MULTICALL = "0xcA11bde05977b3631167028862bE2a173976CA11"
 _WINDOW = int(os.environ.get("GROWTH_WINDOW_BLOCKS") or 1800)
+_LONG_WINDOW = int(os.environ.get("GROWTH_LONG_WINDOW_BLOCKS") or 43_200)  # a day: for quiet pools
 _CHUNK = int(os.environ.get("MULTICALL_CHUNK") or 250)
 Q128 = 2**128
 YEAR = 365 * 24 * 60 * 60
@@ -407,10 +408,18 @@ async def read_v3_pools(web3, prices_for=None) -> dict:
     names = list(_V3_POOL_CALLS)
     now = await _multicall(web3, gate, [(p, _V3_POOL_CALLS[k][0], _V3_POOL_CALLS[k][1]) for p in pools for k in names])
     then = await _multicall(web3, gate, [(p, _V3_POOL_CALLS[k][0], _V3_POOL_CALLS[k][1]) for p in pools for k in _GROWTH], block=past)
+    # Pools whose reward counter didn't move in the short window: look a day back instead, so a quiet
+    # pool doesn't read as "emissions off" every time nobody happened to trade it in the last hour.
+    quiet = [i for i, p in enumerate(pools) if now[i * len(names) + names.index("lastUpdated")] == then[i * len(_GROWTH) + _GROWTH.index("lastUpdated")]]
+    long_past = max(0, head - _LONG_WINDOW)
+    longer = await _multicall(web3, gate, [(pools[i], _V3_POOL_CALLS[k][0], _V3_POOL_CALLS[k][1]) for i in quiet for k in ("rewardGrowth", "lastUpdated")], block=long_past) if quiet else []
+    long_by_pool = {pools[i]: (longer[2 * j], longer[2 * j + 1]) for j, i in enumerate(quiet)}
     info = {}
     for i, p in enumerate(pools):
         row = dict(zip(names, now[i * len(names) : (i + 1) * len(names)]))
         row.update({f"{k}_then": v for k, v in zip(_GROWTH, then[i * len(_GROWTH) : (i + 1) * len(_GROWTH)])})
+        if p in long_by_pool:
+            row["rewardGrowth_then"], row["lastUpdated_then"] = long_by_pool[p]
         if row["token0"] and row["token1"]:
             info[p] = row
 

@@ -15,13 +15,20 @@ Q = 2**128
 
 
 QUIET = False  # set by a test: the pool went untouched for three hours before the window
+NO_HOUR = False  # set by a test: nobody touched the pool in the last hour; it last moved a day ago
 
 
 def answers(block):
     later = block == "latest"
+    long_ago = block == 0  # the fake chain's day-back block
     last_then = 1_000_000 - (3 * 3600 if QUIET else 3600)
+    if NO_HOUR:
+        last = {"latest": 1_000_000 - 7200}.get(block, 1_000_000 - 7200 if not long_ago else 1_000_000 - 86_400)
+    else:
+        last = 1_000_000 if later else last_then
+    grew = later or (NO_HOUR and not long_ago)
     return {
-        ("d0b06f5d", POOL): (["uint48"], [1_000_000 if later else last_then]),
+        ("d0b06f5d", POOL): (["uint48"], [last]),
         ("efde4e64", FACTORY): (["uint256"], [1]),
         ("41d1de97", FACTORY): (["address"], [POOL]),
         ("0dfe1681", POOL): (["address"], [WETH]),
@@ -32,7 +39,7 @@ def answers(block):
         ("3ab04b20", POOL): (["uint128"], [3 * 10**15]),
         ("a6f19c84", POOL): (["address"], [GAUGE]),
         # Over the hour: 3e15 staked liquidity earned 3,600 AERO; 1e15 unstaked earned 0.36 WETH + 540 USDC in fees.
-        ("57806ada", POOL): (["uint256"], [(5 * Q + (3600 * 10**18 * Q) // (3 * 10**15)) if later else 5 * Q]),
+        ("57806ada", POOL): (["uint256"], [(5 * Q + (3600 * 10**18 * Q) // (3 * 10**15)) if grew else 5 * Q]),
         ("f3058399", POOL): (["uint256"], [((36 * 10**16) * Q) // 10**15 if later else 0]),
         ("46141319", POOL): (["uint256"], [((540 * 10**6) * Q) // 10**15 if later else 0]),
         ("95d89b41", WETH): (["string"], ["WETH"]),
@@ -123,6 +130,16 @@ class V3Pools(unittest.TestCase):
             QUIET = False
         # The same 3,600 AERO, but it built up over three hours, not one: a third of the rate.
         self.assertAlmostEqual(rows[POOL.lower()]["emissionsPerDay"], 3600 * 24 / 3, delta=5)
+
+    def test_untouched_for_an_hour_looks_a_day_back(self):
+        global NO_HOUR
+        NO_HOUR = True
+        try:
+            rows = asyncio.run(chain.read_v3_pools(FakeWeb3(), prices_for=flat_prices))
+        finally:
+            NO_HOUR = False
+        # 3,600 AERO between updates 22 hours apart: still earning, not "emissions off".
+        self.assertAlmostEqual(rows[POOL.lower()]["emissionsPerDay"], 3600 * 24 / 22, delta=5)
 
     def test_growth_counter_wraps(self):
         self.assertGreater(chain.growth_per_second(5, 2**256 - 5, 10**18, 1), 0)

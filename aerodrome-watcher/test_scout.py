@@ -149,3 +149,13 @@ class Server(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PoolNewsCap(unittest.TestCase):
+    def test_many_changes_become_one_message(self):
+        import scout
+        prev = {f"p{i}": {"tvl": 1e6, "apr": 10, "emissionsPerDay": 1, "emissionsToken": "AERO", "symbol": f"P{i}"} for i in range(8)}
+        now = {k: dict(v, emissionsPerDay=0) for k, v in prev.items()}
+        msgs = scout.pool_news(prev, now)
+        self.assertEqual(len(msgs), 1)
+        self.assertTrue(msgs[0].startswith("8 pool changes this scan"))

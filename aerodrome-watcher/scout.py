@@ -5,7 +5,10 @@ A pool row is a plain dict keyed by the pool's address (lower case), so it can b
 """
 from __future__ import annotations
 
+import os
+
 DAY = 24 * 60 * 60
+MAX_NEWS = max(1, int(os.environ.get("POOL_NEWS_MAX") or 3))
 
 
 def pool_row(pool) -> dict:
@@ -64,4 +67,8 @@ def pool_news(prev: dict, now: dict, min_tvl: float = 50_000) -> list[str]:
     new = [m for m in msgs if m.startswith("New pool: ")]
     if len(new) > 5:
         msgs = [m for m in msgs if not m.startswith("New pool: ")] + [f"Now tracking {len(new)} more pools with real liquidity."]
+    # Many changes in one scan (after an upgrade, or a new epoch's votes) go out as one message with
+    # the first few, so the channel isn't flooded. POOL_NEWS_MAX sets how many single messages are fine.
+    if len(msgs) > MAX_NEWS:
+        msgs = [f"{len(msgs)} pool changes this scan, including:\n- " + "\n- ".join(msgs[:MAX_NEWS])]
     return msgs

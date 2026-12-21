@@ -35,6 +35,8 @@ In the service on CLI:
 | `PRICE_EXTRA_TOKENS` | Extra token addresses to price, comma-separated. USDC, AERO, WETH and the main routing tokens are always priced. |
 | `SLIPSTREAM_FACTORIES` | Slipstream V3 factories whose pools the scan reads directly, comma-separated. Default: `0x9cb220581b91b0c83223012fe69688b92ad07a76`. |
 | `GROWTH_WINDOW_BLOCKS` | How far back (in blocks) the scan measures emissions and fees for V3 pools. Default 1800, about an hour. |
+| `GROWTH_LONG_WINDOW_BLOCKS` | For pools nobody touched in that window, look this far back instead. Default 43,200, about a day. |
+| `POOL_NEWS_MAX` | More pool changes than this in one scan go out as a single message. Default 3. |
 | `SUGAR_POOLS` | Also read the older pools through Sugar. Default on; `off` makes scans faster. |
 | `MIN_TVL` | Ignore pools with less liquidity than this, in dollars. Default 50000. |
 | `SUMMARY_HOUR_UTC` | Hour for the daily positions summary, 0–23. Default 13. `off` for none. |
