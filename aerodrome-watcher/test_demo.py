@@ -151,6 +151,14 @@ class AppBits(unittest.TestCase):
         self.assertIn("<svg class=rbar", html)
         self.assertIn("/api/live", html)
         self.assertIn('property=og:image content="/card.png"', html)
+        # The positions come before the pools and feed, the feed is short, and multi-line alerts keep their lines.
+        w.scout = True
+        w.feed = [{"at": time.time() - i, "text": f"3 pool changes this scan, including:\n- APR up: A{i}\n- APR up: B{i}"} for i in range(20)]
+        html = app.page(w)
+        self.assertLess(html.index("Watched positions"), html.index("Best pools right now"))
+        self.assertEqual(html.count("pool changes this scan"), app.FEED_LINES)
+        self.assertIn("including:<br>- APR up: A0<br>- APR up: B0", html)
+        self.assertLessEqual(len(w.live()["feed"]), app.FEED_LINES)
 
     def test_card_png(self):
         import app

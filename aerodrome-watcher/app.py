@@ -323,7 +323,7 @@ class Watch:
         for c in (score or {}).get("recent", []):
             feed.append({"at": (c.get("at") or 0) / 1000, "text": f"Paid call: {money(c['amount'])} from {short(c['payer'])} for {c['path']}", "paid": True})
         feed.sort(key=lambda f: f["at"], reverse=True)
-        return {"score": score, "feed": [{**f, "ago": ago(f["at"])} for f in feed[:14]]}
+        return {"score": score, "feed": [{**f, "ago": ago(f["at"])} for f in feed[:FEED_LINES]]}
 
     def card_facts(self) -> dict:
         score = self.scoreboard() or {}
@@ -448,6 +448,9 @@ section+section{margin-top:40px}footer{margin-top:48px;color:var(--mute);font-si
 """
 
 
+FEED_LINES = 8  # the live feed on the page: the newest few, so the page stays short
+
+
 def page(w: Watch, score: dict | None = None, key: str = "") -> str:
     with w.lock:
         now, checked = dict(w.now), w.checked_at
@@ -537,16 +540,17 @@ def page(w: Watch, score: dict | None = None, key: str = "") -> str:
         else "<p class=empty>Scanning Aerodrome's pools…</p>"
     )
     feed.sort(key=lambda f: f["at"], reverse=True)
-    items = "".join(f"<li><time>{ago(f['at'])}</time><span class={'paid' if f.get('paid') else ''}>{html.escape(f['text'])}</span></li>" for f in feed[:14])
+    items = "".join(f"<li><time>{ago(f['at'])}</time><span class={'paid' if f.get('paid') else ''}>{html.escape(f['text']).replace(chr(10), '<br>')}</span></li>" for f in feed[:FEED_LINES])
+    scout_html = ""
     if w.scout:
-        parts.append(
+        scout_html = (
             "<div class=cols><section><h2>Best pools right now</h2>"
             f"<p class=epoch>Emissions shift to this week's votes in {duration(next_epoch() - time.time())} (Thursday 00:00 UTC). The line under each pool is its APR over the last two days.</p>" + pools_html +
             f"<p class=note>Scanned {ago(scanned)}. The full list, any pool, and any wallet's positions: <code>GET /api/opportunities</code> (paid per call over x402), or the MCP tools for agents.</p></section>"
             f"<section><h2>Live</h2><ul class=feed id=feed>{items or '<li class=empty>Alerts and paid calls show up here.</li>'}</ul></section></div>"
         )
 
-    # Watched positions.
+    # Watched positions: first, so what you own is the first thing you see.
     if w.wallets:
         prow = []
         t = time.time()
@@ -589,6 +593,7 @@ def page(w: Watch, score: dict | None = None, key: str = "") -> str:
             else "<p class=empty>No positions found for these wallets yet.</p>"
         )
         parts.append(f"<section class=pos><h2>Watched positions · checked {ago(checked)}</h2>{ptable}</section>")
+    parts.append(scout_html)
 
     sends = ", ".join(notify.configured()) or "the logs"
     title = "Aerodrome Scout" if w.scout else "Aerodrome positions"
@@ -620,8 +625,8 @@ def page(w: Watch, score: dict | None = None, key: str = "") -> str:
       var ul = document.getElementById("feed");
       if (ul && d.feed.length) {{
         ul.innerHTML = d.feed.map(function (f) {{
-          var fresh = !seen[f.text]; seen[f.text] = 1;
-          return "<li" + (fresh ? " class=new" : "") + "><time>" + esc(f.ago) + "</time><span class=" + (f.paid ? "paid" : "") + ">" + esc(f.text) + "</span></li>";
+          var k = f.text.replace(/\\n/g, ""), fresh = !seen[k]; seen[k] = 1;
+          return "<li" + (fresh ? " class=new" : "") + "><time>" + esc(f.ago) + "</time><span class=" + (f.paid ? "paid" : "") + ">" + esc(f.text).replace(/\\n/g, "<br>") + "</span></li>";
         }}).join("");
       }}
     }}).catch(function () {{}});
