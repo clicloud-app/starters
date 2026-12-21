@@ -33,6 +33,9 @@ In the service on CLI:
 | `POOLS_CACHE_MINUTES` | How long the position check reuses the last pool scan instead of reading every pool again. Default 20. |
 | `SLIPSTREAM_NFPMS` | Position managers to read concentrated positions from directly, comma-separated. Default: Aerodrome's Slipstream V3 (`0x4857DB576eE0e45F10525eC59527BfD10beeC60b`), which this Sugar release doesn't cover. |
 | `PRICE_EXTRA_TOKENS` | Extra token addresses to price, comma-separated. USDC, AERO, WETH and the main routing tokens are always priced. |
+| `SLIPSTREAM_FACTORIES` | Slipstream V3 factories whose pools the scan reads directly, comma-separated. Default: `0x9cb220581b91b0c83223012fe69688b92ad07a76`. |
+| `GROWTH_WINDOW_BLOCKS` | How far back (in blocks) the scan measures emissions and fees for V3 pools. Default 1800, about an hour. |
+| `SUGAR_POOLS` | Also read the older pools through Sugar. Default on; `off` makes scans faster. |
 | `MIN_TVL` | Ignore pools with less liquidity than this, in dollars. Default 50000. |
 | `SUMMARY_HOUR_UTC` | Hour for the daily positions summary, 0–23. Default 13. `off` for none. |
 | `EMISSIONS_ALERT_USD` | Alert when a position's unclaimed emissions pass this many dollars. |

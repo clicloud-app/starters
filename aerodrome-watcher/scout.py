@@ -59,4 +59,9 @@ def pool_news(prev: dict, now: dict, min_tvl: float = 50_000) -> list[str]:
             msgs.append(f"Emissions off: {p['symbol']} stopped earning {was['emissionsToken']}.")
         elif (was.get("apr") or 0) >= 5 and (p.get("apr") or 0) >= 2 * (was.get("apr") or 0):
             msgs.append(f"APR up: {p['symbol']} went from {was['apr']:.1f}% to {p['apr']:.1f}%.")
+    # A burst of "new" pools means the scout started reading pools it couldn't see before (a new
+    # factory, say), not that they all launched at once: one message instead of dozens.
+    new = [m for m in msgs if m.startswith("New pool: ")]
+    if len(new) > 5:
+        msgs = [m for m in msgs if not m.startswith("New pool: ")] + [f"Now tracking {len(new)} more pools with real liquidity."]
     return msgs

@@ -171,10 +171,17 @@ async def _fresh_pools(chain) -> list:
 
 
 async def read_pools() -> dict:
-    """Every Aerodrome pool on Base, as plain rows keyed by address (lower case)."""
+    """Every Aerodrome pool on Base, as plain rows keyed by address (lower case): the V3 pools read
+    directly, plus the older pools through Sugar (SUGAR_POOLS=off skips those)."""
     async with AsyncBaseChain(rpc_uri=_rpc()) as chain:
-        pools = await _fresh_pools(chain)
-    return {p.lp.lower(): pool_row(p) for p in pools}
+        rows = await read_v3_pools(chain.web3)
+        if (os.environ.get("SUGAR_POOLS") or "on").strip().lower() not in ("off", "0", "false", "no"):
+            try:
+                pools = await _fresh_pools(chain)
+                rows = {**{p.lp.lower(): pool_row(p) for p in pools}, **rows}
+            except Exception as e:  # noqa: BLE001 - the V3 pools are still worth showing
+                print(f"Couldn't read the older pools through Sugar: {type(e).__name__}: {e}", flush=True)
+    return rows
 
 
 async def read_wallet(wallet: str) -> dict:
@@ -296,3 +303,158 @@ async def _v3_positions(web3, wallet: str) -> dict:
             "apr": None,
         }
     return out
+
+
+# ------------------------------------------------------------------------------------------------
+# Slipstream V3 pools.
+#
+# Sugar's contracts only know the older Aerodrome factories, so the pool scan above never sees V3
+# pools, where most liquidity and every live emission now are. This reads them straight from the V3
+# factory. V3 gauges have no reward rate to read: emissions accrue in each pool's rewardGrowthGlobalX128
+# (and fees in feeGrowthGlobal0/1X128). So the scan reads those now and GROWTH_WINDOW_BLOCKS ago
+# (default 1,800, about an hour on Base): the change times the pool's liquidity is what it paid out.
+
+_V3_FACTORIES = [a.strip() for a in (os.environ.get("SLIPSTREAM_FACTORIES") or "0x9cb220581b91b0c83223012fe69688b92ad07a76").split(",") if a.strip()]
+_AERO = "0x940181a94A35A4569E4529A3CDfB74e38FD98631"
+_MULTICALL = "0xcA11bde05977b3631167028862bE2a173976CA11"
+_WINDOW = int(os.environ.get("GROWTH_WINDOW_BLOCKS") or 1800)
+_CHUNK = int(os.environ.get("MULTICALL_CHUNK") or 250)
+Q128 = 2**128
+YEAR = 365 * 24 * 60 * 60
+
+_MULTICALL_ABI = [{"name": "aggregate3", "type": "function", "stateMutability": "view", "inputs": [{"name": "calls", "type": "tuple[]", "components": [
+    {"name": "target", "type": "address"}, {"name": "allowFailure", "type": "bool"}, {"name": "callData", "type": "bytes"}]}],
+    "outputs": [{"name": "", "type": "tuple[]", "components": [{"name": "success", "type": "bool"}, {"name": "returnData", "type": "bytes"}]}]}]
+
+# (name, selector, output types) for the reads below; selectors are the 4-byte function ids.
+_V3_FACTORY_CALLS = {"allPoolsLength": ("0xefde4e64", ["uint256"]), "allPools": ("0x41d1de97", ["address"])}
+_V3_POOL_CALLS = {
+    "token0": ("0x0dfe1681", ["address"]),
+    "token1": ("0xd21220a7", ["address"]),
+    "tickSpacing": ("0xd0c93a7c", ["int24"]),
+    "fee": ("0xddca3f43", ["uint24"]),
+    "liquidity": ("0x1a686502", ["uint128"]),
+    "stakedLiquidity": ("0x3ab04b20", ["uint128"]),
+    "gauge": ("0xa6f19c84", ["address"]),
+    "rewardGrowth": ("0x57806ada", ["uint256"]),
+    "feeGrowth0": ("0xf3058399", ["uint256"]),
+    "feeGrowth1": ("0x46141319", ["uint256"]),
+}
+_GROWTH = ("rewardGrowth", "feeGrowth0", "feeGrowth1")
+_BALANCE = "0x70a08231"
+_SYMBOL, _DECIMALS = ("0x95d89b41", ["string"]), ("0x313ce567", ["uint8"])
+
+
+async def _multicall(web3, gate, calls: list[tuple[str, str, list[str]]], block="latest") -> list:
+    """Many view calls in a few eth_calls through Multicall3. Each call is (target, calldata, output
+    types); each result is the decoded value, or None if that call failed."""
+    mc = web3.eth.contract(address=_MULTICALL, abi=_MULTICALL_ABI)
+    out: list = []
+    for i in range(0, len(calls), _CHUNK):
+        part = calls[i : i + _CHUNK]
+        fn = mc.functions.aggregate3([(web3.to_checksum_address(t), True, bytes.fromhex(d[2:])) for t, d, _ in part])
+        for attempt in range(_RETRIES):
+            try:
+                async with gate:
+                    res = await fn.call(block_identifier=block)
+                break
+            except Exception:  # noqa: BLE001 - retried, then raised
+                if attempt == _RETRIES - 1:
+                    raise
+                await asyncio.sleep(1.5 * (attempt + 1))
+        for (_, _, types), (ok, data) in zip(part, res):
+            if not ok or not data:
+                out.append(None)
+                continue
+            try:
+                v = [web3.to_checksum_address(x) if t == "address" else x for t, x in zip(types, web3.codec.decode(types, data))]
+                out.append(v[0] if len(v) == 1 else tuple(v))
+            except Exception:  # noqa: BLE001 - an odd token (bytes32 symbol, say) shows as unknown
+                out.append(None)
+    return out
+
+
+def growth_per_second(now: int | None, then: int | None, liquidity: int, seconds: float) -> float:
+    """What a pool paid out per second from a growth counter (X128 per unit of liquidity)."""
+    if now is None or then is None or not liquidity or seconds <= 0:
+        return 0.0
+    delta = (now - then) % 2**256  # the counters wrap, like Uniswap v3's
+    if delta > 2**255:  # a negative step means a reset, not a payout
+        return 0.0
+    return delta / Q128 * liquidity / seconds
+
+
+async def read_v3_pools(web3, prices_for=None) -> dict:
+    """Every Slipstream V3 pool, as plain rows keyed by address (lower case), like scout.pool_row."""
+    gate = asyncio.Semaphore(_CONCURRENCY)
+    head = await web3.eth.block_number
+    past = max(0, head - _WINDOW)
+    t_now = (await web3.eth.get_block(head))["timestamp"]
+    t_past = (await web3.eth.get_block(past))["timestamp"]
+    seconds = max(1, t_now - t_past)
+
+    pools: list[str] = []
+    for f in _V3_FACTORIES:
+        sel, types = _V3_FACTORY_CALLS["allPoolsLength"]
+        (n,) = await _multicall(web3, gate, [(f, sel, types)])
+        sel, types = _V3_FACTORY_CALLS["allPools"]
+        got = await _multicall(web3, gate, [(f, sel + format(i, "064x"), types) for i in range(n or 0)])
+        pools += [p for p in got if p]
+
+    names = list(_V3_POOL_CALLS)
+    now = await _multicall(web3, gate, [(p, _V3_POOL_CALLS[k][0], _V3_POOL_CALLS[k][1]) for p in pools for k in names])
+    then = await _multicall(web3, gate, [(p, _V3_POOL_CALLS[k][0], _V3_POOL_CALLS[k][1]) for p in pools for k in _GROWTH], block=past)
+    info = {}
+    for i, p in enumerate(pools):
+        row = dict(zip(names, now[i * len(names) : (i + 1) * len(names)]))
+        row.update({f"{k}_then": v for k, v in zip(_GROWTH, then[i * len(_GROWTH) : (i + 1) * len(_GROWTH)])})
+        if row["token0"] and row["token1"]:
+            info[p] = row
+
+    tokens = sorted({r["token0"] for r in info.values()} | {r["token1"] for r in info.values()} | {web3.to_checksum_address(_AERO), web3.to_checksum_address(_USDC)})
+    meta_raw = await _multicall(web3, gate, [c for t in tokens for c in ((t, _SYMBOL[0], _SYMBOL[1]), (t, _DECIMALS[0], _DECIMALS[1]))])
+    meta = {t: (meta_raw[2 * i] or "?", meta_raw[2 * i + 1] if meta_raw[2 * i + 1] is not None else 18) for i, t in enumerate(tokens)}
+    balances = await _multicall(web3, gate, [c for p, r in info.items() for c in (
+        (r["token0"], _BALANCE + format(int(p, 16), "064x"), ["uint256"]), (r["token1"], _BALANCE + format(int(p, 16), "064x"), ["uint256"]))])
+
+    prices = await (prices_for or _oracle_prices)(web3, gate, tokens, meta)
+    rows = {}
+    aero_price = prices.get(web3.to_checksum_address(_AERO)) or 0.0
+    for i, (p, r) in enumerate(info.items()):
+        t0, t1 = r["token0"], r["token1"]
+        (s0, d0), (s1, d1) = meta[t0], meta[t1]
+        b0, b1 = balances[2 * i] or 0, balances[2 * i + 1] or 0
+        p0, p1 = prices.get(t0) or 0.0, prices.get(t1) or 0.0
+        tvl = b0 / 10**d0 * p0 + b1 / 10**d1 * p1
+        liq, staked = r["liquidity"] or 0, r["stakedLiquidity"] or 0
+        em_per_s = growth_per_second(r["rewardGrowth"], r["rewardGrowth_then"], staked, seconds) / 1e18  # AERO, 18 decimals
+        f0 = growth_per_second(r["feeGrowth0"], r["feeGrowth0_then"], max(liq - staked, 0), seconds) / 10**d0
+        f1 = growth_per_second(r["feeGrowth1"], r["feeGrowth1_then"], max(liq - staked, 0), seconds) / 10**d1
+        emissions_day = em_per_s * 86400 * aero_price
+        fees_day = (f0 * p0 + f1 * p1) * 86400
+        staked_tvl = tvl * staked / liq if liq else 0.0
+        apr = emissions_day * 365 / staked_tvl * 100 if staked_tvl > 0 and emissions_day > 0 else (fees_day * 365 / tvl * 100 if tvl > 0 else 0.0)
+        fee = (r["fee"] or 0) / 10_000  # pips to percent
+        rows[p.lower()] = {
+            "address": p,
+            "symbol": f"CL{r['tickSpacing']}-{s0}/{s1}",
+            "cl": True,
+            "fee": fee,
+            "tvl": tvl,
+            "apr": apr,
+            "volume": fees_day / (fee / 100) if fee else 0.0,
+            "emissionsPerDay": emissions_day,
+            "emissionsToken": "AERO" if emissions_day else "",
+        }
+    return rows
+
+
+async def _oracle_prices(web3, gate, tokens: list[str], meta: dict) -> dict[str, float]:
+    """USD prices from Aerodrome's oracle, 40 tokens a call (same oracle and connectors as Sugar)."""
+    oracle = web3.eth.contract(address=_ORACLE, abi=_ORACLE_ABI)
+    rates: dict[str, int] = {}
+    chunks = [tokens[i : i + 40] for i in range(0, len(tokens), 40)]
+    got = await asyncio.gather(*[_call(gate, oracle.functions.getManyRatesToEthWithCustomConnectors(c, False, _CONNECTORS, 10)) for c in chunks])
+    for c, rs in zip(chunks, got):
+        rates.update(zip(c, rs))
+    return usd_prices(rates, {t: meta[t][1] for t in tokens})
