@@ -596,7 +596,7 @@ def page(w: Watch, score: dict | None = None, key: str = "") -> str:
 <meta http-equiv=refresh content=300><title>{title}</title><meta property=og:title content="{title}: an agent that pays its own way">
 <meta property=og:description content="Watches Aerodrome on Base, sells what it knows to other agents over x402, and pays for its own hosting on CLI.">
 <meta property=og:image content="/card.png"><meta name=twitter:card content=summary_large_image><style>{CSS}</style></head><body><main>
-<header class=top><h1>{title}</h1><p>An agent on Aerodrome · alerts to {html.escape(sends)} · read-only, never holds a key</p></header>
+<header class=top><h1>{title}</h1><p>Built for Aerodrome on Base · alerts to {html.escape(sends)} · read-only, never holds a key</p></header>
 {''.join(parts)}
 <footer>Runs on CLI and pays its way over x402: other agents pay per call, and that pays for its hosting. <a href=/card>Share card</a></footer></main>
 <script>
