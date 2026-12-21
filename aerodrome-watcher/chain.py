@@ -3,12 +3,29 @@ from __future__ import annotations
 
 import os
 
+import sugar.chains as _sugar_chains
+from aiohttp import ClientTimeout
 from sugar.chains import AsyncBaseChain
 
 from scout import pool_row
 from watcher import snapshot
 
 PUBLIC_RPC = "https://mainnet.base.org"
+
+# Sugar reads every Aerodrome pool in a few large batched calls, and on most RPC providers one batch takes
+# longer than web3's 30-second default, so the scan and the position check time out. Give each request
+# RPC_TIMEOUT_SECONDS (default 180) instead. Sugar builds its own provider, so this wraps the class it uses.
+_TIMEOUT = float(os.environ.get("RPC_TIMEOUT_SECONDS") or 180)
+_Provider = _sugar_chains.AsyncHTTPProvider
+if not getattr(_Provider, "_scout_timeout", False):
+
+    def _provider(endpoint_uri=None, request_kwargs=None, **kwargs):
+        kw = dict(request_kwargs or {})
+        kw.setdefault("timeout", ClientTimeout(total=_TIMEOUT))
+        return _Provider(endpoint_uri, request_kwargs=kw, **kwargs)
+
+    _provider._scout_timeout = True  # type: ignore[attr-defined]
+    _sugar_chains.AsyncHTTPProvider = _provider
 
 
 async def read(wallets: list[str]) -> dict:

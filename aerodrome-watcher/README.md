@@ -28,6 +28,7 @@ In the service on CLI:
 | `DISCORD_WEBHOOK_URL` | Discord alerts. |
 | `CHECK_EVERY_MINUTES` | How often to look at positions. Default 10. |
 | `SCAN_EVERY_MINUTES` | How often to scan every pool. Default 15. |
+| `RPC_TIMEOUT_SECONDS` | How long one RPC request may take. Default 180: Sugar reads every pool in a few large calls, which can take more than a minute on most providers. |
 | `MIN_TVL` | Ignore pools with less liquidity than this, in dollars. Default 50000. |
 | `SUMMARY_HOUR_UTC` | Hour for the daily positions summary, 0–23. Default 13. `off` for none. |
 | `EMISSIONS_ALERT_USD` | Alert when a position's unclaimed emissions pass this many dollars. |

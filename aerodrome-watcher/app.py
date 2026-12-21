@@ -6,6 +6,7 @@ Settings (environment variables):
   WALLETS               comma-separated Base addresses whose positions to watch (optional in scout mode)
   SCOUT                 "off" to only watch positions; otherwise it also scans every pool
   SCAN_EVERY_MINUTES    how often to scan the pools (default 15)
+  RPC_TIMEOUT_SECONDS   how long one RPC request may take (default 180; Sugar's pool reads are large)
   MIN_TVL               ignore pools with less liquidity than this, in dollars (default 50000)
   CLI_API_KEY           a read-only CLI API key, for the scoreboard (earned vs. hosting)
   CLI_PROJECT_ID, CLI_SERVICE_ID   this app's project and service (the template fills them in)
