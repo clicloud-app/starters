@@ -12,7 +12,9 @@ Settings (environment variables):
   CLI_PROJECT_ID, CLI_SERVICE_ID   this app's project and service (the template fills them in)
   CLI_MCP_SECRET        set by CLI when MCP tools are turned on; calls without it are refused
   SUGAR_RPC_URI_8453    a Base RPC URL (recommended: the public one is rate-limited)
-  TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID   send alerts to Telegram
+  TELEGRAM_BOT_TOKEN    send alerts to Telegram; connect a chat from the page (or set TELEGRAM_CHAT_ID)
+  EDGE_ALERT_PCT        warn this close (in %) to a range edge (default 0.3)
+  WATCH_KEY             lets the page change the watched wallets (?key=…); /watch in Telegram needs none
   DISCORD_WEBHOOK_URL   send alerts to Discord
   CHECK_EVERY_MINUTES   how often to look (default 10)
   SUMMARY_HOUR_UTC      hour of the daily summary, 0-23 (default 13); "off" for none
@@ -36,8 +38,9 @@ from pathlib import Path
 import cli_api
 import mcp
 import notify
+import telegram
 from scout import pool_news, rank
-from watcher import changes, short, summary, usd
+from watcher import carry, changes, duration, name_of, num, range_text, short, status, summary, usd
 
 ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
 
@@ -80,19 +83,37 @@ class Watch:
         self.feed: list[dict] = []
         self.score: dict | None = None
         self.score_at = 0.0
+        # Drop 88: what's running right now, for the page ("Updating…").
+        self.checking_since: float | None = None
+        self.scanning_since: float | None = None
+        self.scan_error_at: float | None = None
+        self.error_at: float | None = None
+        self.test_at = 0.0
+        self.wake = threading.Event()
+        self.tg: dict = {}  # Telegram pairing (telegram.py), saved with the rest
+        self.wallets_set = False  # True once /watch or /unwatch changed the list
         self.load()
+        notify.CHAT = self.tg.get("chat")
 
     def load(self) -> None:
         try:
             s = json.loads(state_path().read_text())
             self.now, self.checked_at, self.summary_day = s.get("now", {}), s.get("checked_at"), s.get("summary_day")
             self.pools, self.scanned_at, self.feed = s.get("pools", {}), s.get("scanned_at"), s.get("feed", [])
+            self.tg = s.get("telegram", {})
+            if isinstance(s.get("wallets"), list):
+                # Changed from Telegram or the page: that list wins over WALLETS until it's changed again.
+                self.wallets, self.wallets_set = [w for w in s["wallets"] if ADDRESS.match(w)], True
         except (OSError, ValueError):
             pass
 
     def save(self) -> None:
         try:
-            state_path().write_text(json.dumps({"now": self.now, "checked_at": self.checked_at, "summary_day": self.summary_day, "pools": self.pools, "scanned_at": self.scanned_at, "feed": self.feed[-40:]}))
+            notify.CHAT = self.tg.get("chat")
+            state = {"now": self.now, "checked_at": self.checked_at, "summary_day": self.summary_day, "pools": self.pools, "scanned_at": self.scanned_at, "feed": self.feed[-40:], "telegram": self.tg}
+            if self.wallets_set:
+                state["wallets"] = self.wallets
+            state_path().write_text(json.dumps(state))
         except OSError as e:
             print(f"Couldn't save state: {e}", flush=True)
 
@@ -102,19 +123,25 @@ class Watch:
             from chain import read as chain_read
 
             read = chain_read
+        self.checking_since = time.time()
         try:
-            now = asyncio.run(read(self.wallets))
+            now = asyncio.run(read(list(self.wallets)))
         except Exception as e:  # noqa: BLE001 - keep watching; the page and logs show what went wrong
-            self.error = f"{type(e).__name__}: {e}"
+            self.error, self.error_at = f"{type(e).__name__}: {e}", time.time()
             print(f"Couldn't read positions: {self.error}", flush=True)
             traceback.print_exc()
             return
+        finally:
+            self.checking_since = None
+        at = time.time()
         with self.lock:
             prev, first = self.now, self.checked_at is None
-            self.now, self.checked_at, self.error = now, time.time(), None
+            carry(prev, now, at)
+            self.now, self.checked_at, self.error = now, at, None
         if first:
-            self.say(f"Watching {len(now)} Aerodrome position{'s' if len(now) != 1 else ''} across {len(self.wallets)} wallet{'s' if len(self.wallets) != 1 else ''}.")
-        for msg in changes(prev, now, self.emissions_alert):
+            # The first message lists what it found, so setup ends with proof it works.
+            self.say(status(now, len(self.wallets), at))
+        for msg in changes(prev, now, self.emissions_alert, at):
             self.say(msg)
         day = datetime.now(timezone.utc)
         if self.summary_hour is not None and day.hour >= self.summary_hour and self.summary_day != day.strftime("%Y-%m-%d"):
@@ -135,12 +162,15 @@ class Watch:
             from chain import read_pools as chain_read_pools
 
             read_pools = chain_read_pools
+        self.scanning_since = time.time()
         try:
             pools = asyncio.run(read_pools())
         except Exception as e:  # noqa: BLE001
-            self.scan_error = f"{type(e).__name__}: {e}"
+            self.scan_error, self.scan_error_at = f"{type(e).__name__}: {e}", time.time()
             print(f"Couldn't scan pools: {self.scan_error}", flush=True)
             return
+        finally:
+            self.scanning_since = None
         with self.lock:
             prev, self.pools, self.scanned_at, self.scan_error = self.pools, pools, time.time(), None
         for msg in pool_news(prev, pools, self.min_tvl):
@@ -174,11 +204,65 @@ class Watch:
 
         return {"wallet": address, "positions": list(asyncio.run(read_wallet(address)).values())}
 
+    # Drop 88: change the watched wallets without a redeploy (Telegram /watch, or the page).
+    def watch_wallet(self, address: str) -> str:
+        address = address.strip()
+        if not ADDRESS.match(address):
+            return "That isn't a Base address: send /watch 0x… with the 42-character address."
+        with self.lock:
+            if address.lower() in (w.lower() for w in self.wallets):
+                return f"Already watching {short(address)}."
+            self.wallets.append(address)
+            self.wallets_set = True
+        self.save()
+        self.wake.set()
+        return f"Watching {short(address)} too. Its positions show up after the next check, in a moment."
+
+    def unwatch_wallet(self, address: str) -> str:
+        address = address.strip()
+        with self.lock:
+            keep = [w for w in self.wallets if w.lower() != address.lower()]
+            if len(keep) == len(self.wallets):
+                return f"{short(address) if ADDRESS.match(address) else 'That address'} isn't being watched."
+            self.wallets, self.wallets_set = keep, True
+            self.now = {k: v for k, v in self.now.items() if v["wallet"].lower() != address.lower()}
+        self.save()
+        return f"Stopped watching {short(address)}."
+
+    def status_text(self, _arg: str = "") -> str:
+        with self.lock:
+            now = dict(self.now)
+        if self.checked_at is None:
+            return "Still reading positions for the first time: ask again in a minute."
+        return status(now, len(self.wallets))
+
+    def pools_text(self, _arg: str = "") -> str:
+        best = self.top_pools("apr", 5)["pools"]
+        if not best:
+            return "Still scanning Aerodrome's pools: ask again in a few minutes."
+        lines = ["Best Aerodrome pools right now:"]
+        for p in best:
+            aprs = f"emissions {p.get('emissionsApr', p['apr']):,.0f}% · fees {p.get('feeApr', 0):,.0f}%" if "emissionsApr" in p else f"APR {p['apr']:,.1f}%"
+            lines.append(f"• {p['symbol']}{' (volatile)' if p.get('hot') else ''}: {aprs} · TVL {usd(p['tvl'])}")
+        return "\n".join(lines)
+
+    def test_alert(self, _arg: str = "") -> str:
+        """Sends one alert so setup can be checked. At most once a minute."""
+        if time.time() - self.test_at < 60:
+            return "A test alert went out less than a minute ago."
+        self.test_at = time.time()
+        where = ", ".join(notify.configured())
+        if not where:
+            return "No alert channel is set up yet: add a Telegram bot token (then connect it from the page) or a Discord webhook."
+        self.say(f"Test alert from your Aerodrome Scout. Alerts reach you here. Watching {len(self.wallets)} wallet{'s' if len(self.wallets) != 1 else ''}.")
+        return f"Sent a test alert to {where}."
+
     def loop(self) -> None:
         while True:
             if self.wallets:
                 self.look()
-            time.sleep(self.every * 60)
+            self.wake.wait(self.every * 60)
+            self.wake.clear()
 
     def scan_loop(self) -> None:
         while True:
@@ -222,16 +306,51 @@ code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#1b221c;
 .feed{list-style:none;margin:0;padding:0}.feed li{padding:10px 0;border-bottom:1px solid var(--line);display:grid;grid-template-columns:68px 1fr;gap:10px}
 .feed time{color:var(--mute);font-size:12.5px;font-variant-numeric:tabular-nums}.feed .paid{color:var(--earn)}
 .err{background:#2a1716;border-radius:10px;padding:10px 14px;margin:0 0 20px}.empty{color:var(--mute)}
+.busy{background:#17201a;border-radius:10px;padding:10px 14px;margin:0 0 20px;color:var(--mute)}
+.tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:99px;margin-left:6px;vertical-align:1px;border:1px solid var(--line);color:var(--mute)}
+.tag.hot{border-color:#5a3b1d;color:var(--cost)}.warn{color:var(--cost);font-weight:600}
+.actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:0 0 28px}
+.btn{display:inline-block;background:var(--earn);color:#06120b;border:0;border-radius:99px;padding:8px 16px;font:600 14px/1.2 inherit;text-decoration:none;cursor:pointer}
+.btn.ghost{background:transparent;color:var(--text);border:1px solid var(--line)}
+form.inline{display:flex;gap:8px;flex-wrap:wrap}input.addr{background:#0f1410;border:1px solid var(--line);border-radius:99px;color:var(--text);padding:8px 14px;font:13px ui-monospace,Menlo,monospace;min-width:300px}
 section+section{margin-top:40px}footer{margin-top:48px;color:var(--mute);font-size:13px}
 @media (max-width:760px){.stats{grid-template-columns:repeat(2,1fr)}.cols{grid-template-columns:1fr}}
 """
 
 
-def page(w: Watch, score: dict | None = None) -> str:
+def page(w: Watch, score: dict | None = None, key: str = "") -> str:
     with w.lock:
-        now, checked, err = dict(w.now), w.checked_at, w.error or w.scan_error
+        now, checked = dict(w.now), w.checked_at
         pools, scanned, feed = dict(w.pools), w.scanned_at, list(w.feed)
     parts = []
+    # What it's doing right now, and the last thing that went wrong (with when).
+    busy = []
+    if w.scanning_since:
+        busy.append(f"Updating the pools (started {ago(w.scanning_since)}); the list below is from {ago(scanned)}.")
+    if w.checking_since and checked is None:
+        busy.append("Reading positions for the first time.")
+    if busy:
+        parts.append(f"<p class=busy>{' '.join(html.escape(b) for b in busy)}</p>")
+    errs = [(w.error, w.error_at, "checking positions"), (w.scan_error, w.scan_error_at, "scanning pools")]
+    for e, at, what in errs:
+        if e:
+            parts.append(f"<p class=err>The last time {what} ({ago(at)}) failed: {html.escape(e)}. It tries again on its own.</p>")
+    # Setup actions: connect Telegram, send a test alert, watch another wallet.
+    bot = getattr(w, "bot", None)
+    link = bot.connect_link() if bot else None
+    acts = []
+    if link:
+        acts.append(f"<a class=btn href=\"{html.escape(link)}\" target=_blank rel=noreferrer>Connect Telegram</a>")
+    elif bot and bot.error:
+        acts.append(f"<span class=warn>{html.escape(bot.error)}</span>")
+    if notify.configured():
+        acts.append(f"<form method=post action=\"/api/test-alert{'?key=' + html.escape(key) if key else ''}\"><button class=\"btn ghost\">Send test alert</button></form>")
+    if watch_key() and key == watch_key():
+        acts.append(f"<form class=inline method=post action=\"/api/watch?key={html.escape(key)}\"><input class=addr name=address placeholder=\"0x… wallet to watch\" aria-label=\"Wallet to watch\"><button class=\"btn ghost\">Watch</button></form>")
+    elif bot and bot.chat:
+        acts.append("<span class=sub>Watch another wallet: send <code>/watch 0x…</code> to your bot.</span>")
+    if acts:
+        parts.append(f"<div class=actions>{''.join(acts)}</div>")
 
     # The scoreboard: what other agents paid it vs. what its hosting cost.
     if score:
@@ -253,13 +372,28 @@ def page(w: Watch, score: dict | None = None) -> str:
 
     # Best pools: a free preview; the full list is the paid API.
     best = rank(pools, 5, w.min_tvl, "apr") if pools else []
+
+    def pool_name(p: dict) -> str:
+        name = html.escape(p["symbol"])
+        name = f"<a href=\"{html.escape(p['url'])}\" target=_blank rel=noreferrer>{name}</a>" if p.get("url") else name
+        tags = "".join(f"<span class=tag>stock: {html.escape(x)}</span>" for x in p.get("stocks") or [])
+        if p.get("hot"):
+            tags += "<span class=\"tag hot\" title=\"APRs this high rarely last: often a spike on little staked liquidity\">volatile</span>"
+        return name + tags
+
+    def aprs(p: dict) -> str:
+        if "emissionsApr" not in p:
+            return f"<td class=n>{p['apr']:,.1f}%</td><td class=n>—</td>"
+        return f"<td class=n>{p['emissionsApr']:,.1f}%</td><td class=n>{p['feeApr']:,.1f}%</td>"
+
     rows = "".join(
-        f"<tr><td>{html.escape(p['symbol'])}<div class=sub>{kind_text(p)}</div></td>"
-        f"<td class=n>{p['apr']:,.1f}%</td><td class=n>{usd(p['tvl'])}</td><td class=n>{usd(p['emissionsPerDay'])}<div class=sub>{html.escape(p['emissionsToken'])}/day</div></td></tr>"
+        f"<tr><td>{pool_name(p)}<div class=sub>{kind_text(p)}</div></td>{aprs(p)}"
+        f"<td class=n>{usd(p['tvl'])}</td><td class=n>{usd(p['emissionsPerDay'])}<div class=sub>{html.escape(p['emissionsToken'] or 'AERO')}/day</div></td></tr>"
         for p in best
     )
     pools_html = (
-        f"<table><thead><tr><th>Pool</th><th class=n>APR</th><th class=n>TVL</th><th class=n>Emissions</th></tr></thead><tbody>{rows}</tbody></table>"
+        "<table><thead><tr><th>Pool</th><th class=n title=\"What staked liquidity earns in AERO\">Staked APR</th><th class=n title=\"What unstaked liquidity earns in trading fees\">Fee APR</th>"
+        f"<th class=n>TVL</th><th class=n>Emissions</th></tr></thead><tbody>{rows}</tbody></table>"
         if rows
         else "<p class=empty>Scanning Aerodrome's pools…</p>"
     )
@@ -275,20 +409,33 @@ def page(w: Watch, score: dict | None = None) -> str:
     # Watched positions.
     if w.wallets:
         prow = []
+        t = time.time()
         for p in sorted(now.values(), key=lambda p: -(p["value_usd"] or 0)):
-            state = "—" if not p["cl"] else ("<span class=ok>In range</span>" if p["in_range"] else "<span class=bad>Out of range</span>")
-            apr = f"{p['apr']:.1f}%" if p["apr"] is not None else "—"
-            name = f"{p['symbol']} #{p['id']}" if p["cl"] else p["symbol"]
+            if not p["cl"]:
+                state = "—"
+            elif p["in_range"]:
+                edge = f"<div class=sub>{p['edge_pct']:.2f}% from the {p['edge_side']}</div>" if p.get("edge_pct") is not None else ""
+                state = f"<span class={'warn' if p.get('near_edge') else 'ok'}>{'Near the edge' if p.get('near_edge') else 'In range'}</span>{edge}"
+            else:
+                out = f"<div class=sub>for {duration(t - p['out_since'])}</div>" if p.get("out_since") else ""
+                state = f"<span class=bad>Out of range</span>{out}"
+            where = range_text(p)
+            apr = f"{p['apr']:.1f}%" if p.get("apr") is not None else "—"
+            name = html.escape(name_of(p))
+            name = f"<a href=\"{html.escape(p['url'])}\" target=_blank rel=noreferrer>{name}</a>" if p.get("url") else name
+            if p.get("staked"):
+                earned = f"{p['emissions']:,.2f} {html.escape(p['emissions_symbol'] or 'AERO')}<div class=sub>{usd(p['emissions_usd'])}</div>"
+            else:
+                earned = f"{usd(p['fees_usd'])}<div class=sub>fees</div>"
             prow.append(
                 "<tr>"
-                f"<td>{html.escape(name)}<div class=sub>{html.escape(short(p['wallet']))}{' · staked' if p['staked'] else ''}</div></td>"
-                f"<td>{state}</td><td class=n>{usd(p['value_usd'])}</td><td class=n>{apr}</td>"
-                f"<td class=n>{usd(p['fees_usd'])}<div class=sub>fees</div></td>"
-                f"<td class=n>{p['emissions']:,.2f} {html.escape(p['emissions_symbol'])}<div class=sub>{usd(p['emissions_usd'])}</div></td>"
+                f"<td>{name}<div class=sub>{html.escape(short(p['wallet']))}{' · staked' if p['staked'] else ''}</div></td>"
+                f"<td>{state}</td><td>{html.escape(where) if where else '—'}</td><td class=n>{usd(p['value_usd'])}</td><td class=n>{apr}</td>"
+                f"<td class=n>{earned}</td>"
                 "</tr>"
             )
         ptable = (
-            f"<table><thead><tr><th>Position</th><th>Range</th><th class=n>Value</th><th class=n>APR</th><th class=n>Unclaimed</th><th class=n>Emissions</th></tr></thead><tbody>{''.join(prow)}</tbody></table>"
+            f"<table><thead><tr><th>Position</th><th>Range</th><th>Price</th><th class=n>Value</th><th class=n>APR</th><th class=n>Unclaimed</th></tr></thead><tbody>{''.join(prow)}</tbody></table>"
             if prow
             else "<p class=empty>No positions found for these wallets yet.</p>"
         )
@@ -299,8 +446,13 @@ def page(w: Watch, score: dict | None = None) -> str:
     return f"""<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
 <meta http-equiv=refresh content=60><title>{title}</title><style>{CSS}</style></head><body><main>
 <header class=top><h1>{title}</h1><p>An agent on Aerodrome · alerts to {html.escape(sends)} · read-only, never holds a key</p></header>
-{f'<p class=err>The last check failed: {html.escape(err)}. It tries again in a few minutes.</p>' if err else ''}{''.join(parts)}
+{''.join(parts)}
 <footer>Runs on CLI and pays its way over x402: other agents pay per call, and that pays for its hosting.</footer></main></body></html>"""
+
+
+def watch_key() -> str | None:
+    """The key that lets the page change the watched wallets: WATCH_KEY, or PAGE_KEY."""
+    return (os.environ.get("WATCH_KEY") or os.environ.get("PAGE_KEY") or "").strip() or None
 
 
 def api(w: Watch, path: str, query: str) -> tuple[int, dict]:
@@ -350,11 +502,36 @@ def serve(w: Watch) -> None:
             if path == "/api/scoreboard":
                 return self.reply(200, "application/json", json.dumps(w.scoreboard()).encode())
             if path in ("/", "/index.html"):
-                return self.reply(200, "text/html; charset=utf-8", page(w, w.scoreboard()).encode())
+                from urllib.parse import parse_qs
+
+                key = parse_qs(query).get("key", [""])[-1]
+                return self.reply(200, "text/html; charset=utf-8", page(w, w.scoreboard(), key).encode())
             return self.reply(404, "text/plain", b"Not found")
 
         def do_POST(self):
-            if self.path.partition("?")[0] != "/mcp":
+            from urllib.parse import parse_qs
+
+            path, _, query = self.path.partition("?")
+            key = parse_qs(query).get("key", [""])[-1]
+            if path in ("/api/test-alert", "/api/watch", "/api/unwatch"):
+                form = parse_qs(self.rfile.read(int(self.headers.get("content-length") or 0)).decode(errors="replace"))
+                need = os.environ.get("PAGE_KEY") if path == "/api/test-alert" else watch_key()
+                if path != "/api/test-alert" and not need:
+                    return self.reply(403, "text/plain", b"Set WATCH_KEY to change wallets from the page, or send /watch to the Telegram bot.")
+                if need and key != need:
+                    return self.reply(401, "text/plain", b"Wrong or missing key.")
+                if path == "/api/test-alert":
+                    msg = w.test_alert()
+                elif path == "/api/watch":
+                    msg = w.watch_wallet(form.get("address", [""])[-1])
+                else:
+                    msg = w.unwatch_wallet(form.get("address", [""])[-1])
+                print(msg, flush=True)
+                self.send_response(303)
+                self.send_header("location", "/" + (f"?key={key}" if key else ""))
+                self.end_headers()
+                return None
+            if path != "/mcp":
                 return self.reply(404, "text/plain", b"Not found")
             if not mcp.authorized(self.headers):
                 return self.reply(403, "application/json", b'{"error": "Call the tools through CLI\'s MCP gateway"}')
@@ -382,6 +559,8 @@ def serve(w: Watch) -> None:
 
 if __name__ == "__main__":
     watch = Watch()
+    watch.bot = telegram.Bot(watch.tg, watch.save, {"status": watch.status_text, "pools": watch.pools_text, "watch": watch.watch_wallet, "unwatch": watch.unwatch_wallet, "test": watch.test_alert})
+    watch.bot.start()
     threading.Thread(target=watch.loop, daemon=True).start()
     if watch.scout:
         threading.Thread(target=watch.scan_loop, daemon=True).start()

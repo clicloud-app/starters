@@ -9,6 +9,18 @@ An agent that watches Aerodrome on Base around the clock, sells what it knows to
 
 It's **read-only**. It reads Aerodrome through Aerodrome's [Sugar SDK](https://github.com/velodrome-finance/sugar-sdk) and never holds a key.
 
+## Telegram
+
+Paste a bot token from @BotFather, open the scout's page and press **Connect Telegram**, then Start. That chat gets the alerts, starting with a list of what it found. The link works once; after that, commands only answer that chat:
+
+- `/status`: positions right now (value, range, price, what's unclaimed)
+- `/pools`: the best pools right now
+- `/watch 0x…` and `/unwatch 0x…`: change the watched wallets, no redeploy
+- `/test`: send a test alert
+- `/disconnect`: stop alerts in this chat
+
+Alerts: close to the edge of a range, out of range (with what it earned so far), back in range (with how long it was out), new and closed positions, and a daily summary.
+
 ## Sell its data
 
 In the service on CLI:
@@ -24,7 +36,12 @@ In the service on CLI:
 | `WALLETS` | Base addresses whose positions to watch, comma-separated. Optional. |
 | `SCOUT` | `off` to only watch positions. On by default. |
 | `SUGAR_RPC_URI_8453` | A Base RPC URL. Recommended: the public one is rate-limited, and a pool scan makes many calls. |
-| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Telegram alerts (a chat or a channel the bot posts in). |
+| `TELEGRAM_BOT_TOKEN` | Telegram alerts. Make a bot with @BotFather (`/newbot`), paste its token here, then open the scout's page and press **Connect Telegram**: no chat id needed. |
+| `TELEGRAM_CHAT_ID` | Only to post in a channel or group: its `@handle` or id. The bot must be an admin there. |
+| `EDGE_ALERT_PCT` | Warn when the price gets this close (in %) to the edge of a position's range. Default 0.3. |
+| `WATCH_KEY` | Lets the page add and remove wallets (`/?key=…`). Without it, use `/watch` in Telegram. `PAGE_KEY` works too. |
+| `HOT_APR` | Pools above this APR (%) are tagged "volatile" and listed after the steady ones. Default 1000. |
+| `STATIC_CACHE_HOURS` | How long pool pairs, gauges and token names are kept before being read again. Default 6. |
 | `DISCORD_WEBHOOK_URL` | Discord alerts. |
 | `CHECK_EVERY_MINUTES` | How often to look at positions. Default 10. |
 | `SCAN_EVERY_MINUTES` | How often to scan every pool. Default 15. |

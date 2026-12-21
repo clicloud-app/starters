@@ -13,6 +13,7 @@ faster than they can be decoded. So this file:
 from __future__ import annotations
 
 import asyncio
+import re
 import os
 import threading
 import time
@@ -261,22 +262,50 @@ def usd_prices(rates: dict[str, int], decimals: dict[str, int]) -> dict[str, flo
     return {t: (n / usdc if usdc else 0.0) for t, n in norm.items()}
 
 
+_GAUGE_ABI = [
+    {"name": "stakedValues", "type": "function", "stateMutability": "view", "inputs": [{"name": "depositor", "type": "address"}], "outputs": [{"name": "", "type": "uint256[]"}]},
+    {"name": "earned", "type": "function", "stateMutability": "view", "inputs": [{"name": "account", "type": "address"}, {"name": "tokenIds", "type": "uint256[]"}], "outputs": [{"name": "", "type": "uint256"}]},
+    {"name": "nft", "type": "function", "stateMutability": "view", "inputs": [], "outputs": [{"name": "", "type": "address"}]},
+]
+_STAKED_LENGTH = ("0xae775c32", ["uint256"])  # gauge.stakedLength(address)
+
+
+def range_view(tick: int, lo: int, hi: int, d0: int, d1: int) -> dict:
+    """The price (token1 per token0) against a position's range, and how close it is to an edge."""
+    price = lambda t: 1.0001**t * 10 ** (d0 - d1)  # noqa: E731
+    out = {"price": price(tick), "price_lower": price(lo), "price_upper": price(hi), "edge_pct": None, "edge_side": None}
+    if lo <= tick < hi:
+        up, down = (1.0001 ** (hi - tick) - 1) * 100, (1 - 1.0001 ** (lo - tick)) * 100
+        out["edge_pct"], out["edge_side"] = (up, "top") if up <= down else (down, "bottom")
+    return out
+
+
 async def _v3_positions(web3, wallet: str) -> dict:
+    """A wallet's Slipstream V3 positions: in the wallet, and staked in a gauge for AERO."""
     gate = asyncio.Semaphore(_CONCURRENCY)
     owner = web3.to_checksum_address(wallet)
-    found = []
+    found = []  # (nfpm, pid, position tuple, gauge or None)
     for addr in _NFPMS:
         nfpm = web3.eth.contract(address=web3.to_checksum_address(addr), abi=_NFPM_ABI)
         count = await _call(gate, nfpm.functions.balanceOf(owner))
-        if not count:
-            continue
-        factory = web3.eth.contract(address=await _call(gate, nfpm.functions.factory()), abi=_FACTORY_ABI)
-        for i in range(count):
+        for i in range(count or 0):
             pid = await _call(gate, nfpm.functions.tokenOfOwnerByIndex(owner, i))
-            found.append((factory, pid, await _call(gate, nfpm.functions.positions(pid))))
+            found.append((nfpm, pid, await _call(gate, nfpm.functions.positions(pid)), None))
+    # Staked positions belong to their gauge, not the wallet: ask every V3 gauge how many it holds for
+    # this wallet (one multicall), then read just those.
+    static, _ = await _v3_static(web3, gate)
+    gauges = sorted({m["gauge"] for m in static.values() if m.get("gauge") and int(m["gauge"], 16)})
+    counts = await _multicall(web3, gate, [(g, _STAKED_LENGTH[0] + format(int(owner, 16), "064x"), _STAKED_LENGTH[1]) for g in gauges]) if gauges else []
+    for g, n in zip(gauges, counts):
+        if not n:
+            continue
+        gauge = web3.eth.contract(address=g, abi=_GAUGE_ABI)
+        nfpm = web3.eth.contract(address=await _call(gate, gauge.functions.nft()), abi=_NFPM_ABI)
+        for pid in await _call(gate, gauge.functions.stakedValues(owner)):
+            found.append((nfpm, pid, await _call(gate, nfpm.functions.positions(pid)), gauge))
     if not found:
         return {}
-    tokens = sorted({p[2] for _, _, p in found} | {p[3] for _, _, p in found} | {_USDC})
+    tokens = sorted({p[2] for _, _, p, _ in found} | {p[3] for _, _, p, _ in found} | {_USDC, web3.to_checksum_address(_AERO)})
     meta = {}
     for t in tokens:
         erc = web3.eth.contract(address=t, abi=_ERC20_ABI)
@@ -284,37 +313,50 @@ async def _v3_positions(web3, wallet: str) -> dict:
     oracle = web3.eth.contract(address=_ORACLE, abi=_ORACLE_ABI)
     rates = await _call(gate, oracle.functions.getManyRatesToEthWithCustomConnectors(tokens, False, _CONNECTORS, 10))
     prices = usd_prices(dict(zip(tokens, rates)), {t: meta[t][1] for t in tokens})
+    aero_price = prices.get(web3.to_checksum_address(_AERO)) or 0.0
     out = {}
-    for factory, pid, p in found:
+    for nfpm, pid, p, gauge in found:
         t0, t1, spacing, lo, hi, liq, owed0, owed1 = p[2], p[3], p[4], p[5], p[6], p[7], p[10], p[11]
+        factory = web3.eth.contract(address=await _call(gate, nfpm.functions.factory()), abi=_FACTORY_ABI)
         pool_addr = await _call(gate, factory.functions.getPool(t0, t1, spacing))
         pool = web3.eth.contract(address=pool_addr, abi=_POOL_ABI)
         sqrt_price, tick = (await _call(gate, pool.functions.slot0()))[:2]
-        inside0, inside1 = await _call(gate, pool.functions.getFeeGrowthInside(lo, hi))
-        owed0 = uncollected(owed0, inside0, p[8], liq)
-        owed1 = uncollected(owed1, inside1, p[9], liq)
         a0, a1 = amounts(liq, sqrt_price, lo, hi)
         (s0, d0), (s1, d1) = meta[t0], meta[t1]
-        v0, v1 = a0 / 10**d0, a1 / 10**d1
-        f0, f1 = owed0 / 10**d0, owed1 / 10**d1
         p0, p1 = prices.get(t0) or 0.0, prices.get(t1) or 0.0
+        priced = bool(p0 or p1)
+        if gauge is None:
+            # Unstaked: earns trading fees. Settled ones are in tokensOwed; the rest is still in the pool.
+            inside0, inside1 = await _call(gate, pool.functions.getFeeGrowthInside(lo, hi))
+            f0 = uncollected(owed0, inside0, p[8], liq) / 10**d0
+            f1 = uncollected(owed1, inside1, p[9], liq) / 10**d1
+            fees_usd, em = (f0 * p0 + f1 * p1 if priced else None), 0.0
+        else:
+            # Staked: earns AERO instead (its trading fees go to voters).
+            fees_usd = None
+            em = (await _call(gate, gauge.functions.earned(owner, [pid]))) / 1e18
+        row = _pool_rows.get(pool_addr.lower(), {})
         out[f"{wallet.lower()}:{pool_addr.lower()}:{pid}"] = {
             "wallet": wallet,
             "pool": pool_addr,
             "symbol": f"CL{spacing}-{s0}/{s1}",
+            "token0": s0,
+            "token1": s1,
             "id": pid,
             "cl": True,
             "in_range": lo <= tick < hi,
             "tick": tick,
             "tick_lower": lo,
             "tick_upper": hi,
-            "staked": False,
-            "value_usd": v0 * p0 + v1 * p1 if (p0 or p1) else None,
-            "fees_usd": f0 * p0 + f1 * p1 if (p0 or p1) else None,
-            "emissions": 0.0,
-            "emissions_symbol": "",
-            "emissions_usd": None,
-            "apr": None,
+            **range_view(tick, lo, hi, d0, d1),
+            "staked": gauge is not None,
+            "value_usd": a0 / 10**d0 * p0 + a1 / 10**d1 * p1 if priced else None,
+            "fees_usd": fees_usd,
+            "emissions": em,
+            "emissions_symbol": "AERO" if gauge is not None else "",
+            "emissions_usd": em * aero_price if gauge is not None and aero_price else None,
+            "apr": (row.get("emissionsApr") if gauge is not None else row.get("feeApr")) if row else None,
+            "url": pool_url(t0, t1, spacing),
         }
     return out
 
@@ -419,6 +461,62 @@ def emission_rate(growth_now, growth_then, sps_now, sps_then) -> float:
     return dg / ds
 
 
+# Pool pairs, tick spacings, gauges and token names never change, so they're read once and kept for
+# STATIC_CACHE_HOURS (default 6); each scan then only reads what moves. New pools join at the next
+# refresh, or sooner: a scan that sees the factory's pool count grow reads just the new ones.
+_STATIC_TTL = float(os.environ.get("STATIC_CACHE_HOURS") or 6) * 3600
+_STATIC_CALLS = ("token0", "token1", "tickSpacing", "gauge")
+_DYNAMIC_CALLS = ("fee", "liquidity", "stakedLiquidity", "rewardGrowth", "feeGrowth0", "feeGrowth1", "lastUpdated", "secondsPerStaked")
+_static: dict = {"at": 0.0, "pools": {}, "tokens": {}}
+_static_lock = threading.Lock()
+# The last scan's rows, so a position can show its pool's APR without another scan.
+_pool_rows: dict = {}
+HOT_APR = float(os.environ.get("HOT_APR") or 1000)
+STOCK = re.compile(r"^[A-Z0-9]{1,6}c$")  # tokenized stocks on Base: ORCLc, HOODc, AMDc…
+
+
+async def _v3_static(web3, gate, now: float | None = None) -> tuple[dict, dict]:
+    """{pool: {token0, token1, tickSpacing, gauge}} and {token: (symbol, decimals)}, cached."""
+    now = time.time() if now is None else now
+    with _static_lock:
+        cached = dict(_static["pools"]), dict(_static["tokens"]), _static["at"]
+    pools_meta, tokens_meta, at = cached
+    addrs: list[str] = []
+    for f in _V3_FACTORIES:
+        sel, types = _V3_FACTORY_CALLS["allPoolsLength"]
+        (n,) = await _multicall(web3, gate, [(f, sel, types)])
+        sel, types = _V3_FACTORY_CALLS["allPools"]
+        known = [p for p in pools_meta if pools_meta[p].get("factory") == f.lower()]
+        if now - at < _STATIC_TTL and len(known) >= (n or 0):
+            addrs += known
+            continue
+        start = 0 if now - at >= _STATIC_TTL else len(known)
+        got = await _multicall(web3, gate, [(f, sel + format(i, "064x"), types) for i in range(start, n or 0)])
+        fresh = [p for p in got if p]
+        reads = await _multicall(web3, gate, [(p, _V3_POOL_CALLS[k][0], _V3_POOL_CALLS[k][1]) for p in fresh for k in _STATIC_CALLS])
+        if start == 0:
+            pools_meta = {k: v for k, v in pools_meta.items() if v.get("factory") != f.lower()}
+        for i, p in enumerate(fresh):
+            m = dict(zip(_STATIC_CALLS, reads[i * len(_STATIC_CALLS) : (i + 1) * len(_STATIC_CALLS)]))
+            if m["token0"] and m["token1"]:
+                pools_meta[p] = {**m, "factory": f.lower()}
+        addrs += [p for p in pools_meta if pools_meta[p]["factory"] == f.lower()]
+    need = sorted(({m["token0"] for m in pools_meta.values()} | {m["token1"] for m in pools_meta.values()} | {web3.to_checksum_address(_AERO), web3.to_checksum_address(_USDC)}) - set(tokens_meta))
+    if need:
+        raw = await _multicall(web3, gate, [c for t in need for c in ((t, _SYMBOL[0], _SYMBOL[1]), (t, _DECIMALS[0], _DECIMALS[1]))])
+        for i, t in enumerate(need):
+            tokens_meta[t] = (raw[2 * i] or "?", raw[2 * i + 1] if raw[2 * i + 1] is not None else 18)
+    with _static_lock:
+        refreshed = now - at >= _STATIC_TTL
+        _static.update(pools=pools_meta, tokens=tokens_meta, at=now if refreshed else at or now)
+    return {p: pools_meta[p] for p in addrs if p in pools_meta}, tokens_meta
+
+
+def pool_url(token0: str, token1: str, spacing: int) -> str:
+    """The pool's deposit page on Aerodrome."""
+    return f"https://aerodrome.finance/deposit?token0={token0}&token1={token1}&type={spacing}"
+
+
 async def read_v3_pools(web3, prices_for=None) -> dict:
     """Every Slipstream V3 pool, as plain rows keyed by address (lower case), like scout.pool_row."""
     gate = asyncio.Semaphore(_CONCURRENCY)
@@ -428,15 +526,9 @@ async def read_v3_pools(web3, prices_for=None) -> dict:
     t_past = (await web3.eth.get_block(past))["timestamp"]
     seconds = max(1, t_now - t_past)
 
-    pools: list[str] = []
-    for f in _V3_FACTORIES:
-        sel, types = _V3_FACTORY_CALLS["allPoolsLength"]
-        (n,) = await _multicall(web3, gate, [(f, sel, types)])
-        sel, types = _V3_FACTORY_CALLS["allPools"]
-        got = await _multicall(web3, gate, [(f, sel + format(i, "064x"), types) for i in range(n or 0)])
-        pools += [p for p in got if p]
-
-    names = list(_V3_POOL_CALLS)
+    static, meta = await _v3_static(web3, gate)
+    pools = list(static)
+    names = list(_DYNAMIC_CALLS)
     now = await _multicall(web3, gate, [(p, _V3_POOL_CALLS[k][0], _V3_POOL_CALLS[k][1]) for p in pools for k in names])
     then = await _multicall(web3, gate, [(p, _V3_POOL_CALLS[k][0], _V3_POOL_CALLS[k][1]) for p in pools for k in _GROWTH], block=past)
     # Pools whose reward counter didn't move in the short window: look a day back instead, so a quiet
@@ -447,16 +539,13 @@ async def read_v3_pools(web3, prices_for=None) -> dict:
     long_by_pool = {pools[i]: tuple(longer[3 * j : 3 * j + 3]) for j, i in enumerate(quiet)}
     info = {}
     for i, p in enumerate(pools):
-        row = dict(zip(names, now[i * len(names) : (i + 1) * len(names)]))
+        row = {**static[p], **dict(zip(names, now[i * len(names) : (i + 1) * len(names)]))}
         row.update({f"{k}_then": v for k, v in zip(_GROWTH, then[i * len(_GROWTH) : (i + 1) * len(_GROWTH)])})
         if p in long_by_pool:
             row["rewardGrowth_then"], row["lastUpdated_then"], row["secondsPerStaked_then"] = long_by_pool[p]
-        if row["token0"] and row["token1"]:
-            info[p] = row
+        info[p] = row
 
     tokens = sorted({r["token0"] for r in info.values()} | {r["token1"] for r in info.values()} | {web3.to_checksum_address(_AERO), web3.to_checksum_address(_USDC)})
-    meta_raw = await _multicall(web3, gate, [c for t in tokens for c in ((t, _SYMBOL[0], _SYMBOL[1]), (t, _DECIMALS[0], _DECIMALS[1]))])
-    meta = {t: (meta_raw[2 * i] or "?", meta_raw[2 * i + 1] if meta_raw[2 * i + 1] is not None else 18) for i, t in enumerate(tokens)}
     balances = await _multicall(web3, gate, [c for p, r in info.items() for c in (
         (r["token0"], _BALANCE + format(int(p, 16), "064x"), ["uint256"]), (r["token1"], _BALANCE + format(int(p, 16), "064x"), ["uint256"]))])
 
@@ -476,8 +565,14 @@ async def read_v3_pools(web3, prices_for=None) -> dict:
         emissions_day = em_per_s * 86400 * aero_price
         fees_day = (f0 * p0 + f1 * p1) * 86400
         staked_tvl = tvl * staked / liq if liq else 0.0
-        apr = emissions_day * 365 / staked_tvl * 100 if staked_tvl > 0 and emissions_day > 0 else (fees_day * 365 / tvl * 100 if tvl > 0 else 0.0)
+        unstaked_tvl = max(tvl - staked_tvl, 0.0)
+        # Two APRs, because they go to different people: staked liquidity earns AERO (its trading fees
+        # go to voters), unstaked liquidity earns the trading fees.
+        emissions_apr = emissions_day * 365 / staked_tvl * 100 if staked_tvl > 0 and emissions_day > 0 else 0.0
+        fee_apr = fees_day * 365 / unstaked_tvl * 100 if unstaked_tvl > 0 else 0.0
+        apr = max(emissions_apr, fee_apr)
         fee = (r["fee"] or 0) / 10_000  # pips to percent
+        stocks = [x for x in (s0, s1) if STOCK.match(x)]
         rows[p.lower()] = {
             "address": p,
             "symbol": f"CL{r['tickSpacing']}-{s0}/{s1}",
@@ -485,10 +580,18 @@ async def read_v3_pools(web3, prices_for=None) -> dict:
             "fee": fee,
             "tvl": tvl,
             "apr": apr,
+            "emissionsApr": emissions_apr,
+            "feeApr": fee_apr,
+            "hot": apr >= HOT_APR,
+            "stocks": stocks,
+            "url": pool_url(t0, t1, r["tickSpacing"]),
+            "gauge": r["gauge"],
             "volume": fees_day / (fee / 100) if fee else 0.0,
             "emissionsPerDay": emissions_day,
             "emissionsToken": "AERO" if emissions_day else "",
         }
+    _pool_rows.clear()
+    _pool_rows.update(rows)
     return rows
 
 

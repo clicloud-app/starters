@@ -130,7 +130,7 @@ class App(unittest.TestCase):
             w.look(boom)
         self.assertEqual(len(w.now), 1)
         self.assertIn("rpc down", w.error)
-        self.assertIn("The last check failed", app.page(w))
+        self.assertIn("checking positions (just now) failed: ConnectionError: rpc down", app.page(w))
 
 
 if __name__ == "__main__":

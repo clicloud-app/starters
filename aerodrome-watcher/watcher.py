@@ -6,6 +6,8 @@ between restarts.
 """
 from __future__ import annotations
 
+import os
+import time
 from datetime import datetime, timezone
 
 
@@ -75,47 +77,128 @@ def _sum(*xs: float | None) -> float | None:
     return sum(xs)  # type: ignore[arg-type]
 
 
-def changes(prev: dict, now: dict, emissions_alert_usd: float | None = None) -> list[str]:
-    """Alerts worth sending: range changes, positions opened or closed, emissions over a threshold."""
+EDGE_PCT = float(os.environ.get("EDGE_ALERT_PCT") or 0.3)
+
+
+def num(x: float | None) -> str:
+    """A price, with as many digits as it needs."""
+    if x is None:
+        return "?"
+    if abs(x) >= 1000:
+        return f"{x:,.0f}"
+    if abs(x) >= 1:
+        return f"{x:,.2f}"
+    return f"{x:.4g}"
+
+
+def duration(seconds: float) -> str:
+    m = int(max(0, seconds) // 60)
+    if m < 60:
+        return f"{m}m"
+    h, m = divmod(m, 60)
+    return f"{h}h {m}m" if h < 24 else f"{h // 24}d {h % 24}h"
+
+
+def name_of(p: dict) -> str:
+    return f"{p['symbol']} #{p['id']}" if p["cl"] else p["symbol"]
+
+
+def range_text(p: dict) -> str:
+    """'price 1,519 USDC per WETH, range 1,502–1,555' when the position has prices."""
+    if p.get("price") is None:
+        return ""
+    unit = f" {p['token1']} per {p['token0']}" if p.get("token0") else ""
+    return f"price {num(p['price'])}{unit}, range {num(p.get('price_lower'))}–{num(p.get('price_upper'))}"
+
+
+def earned_text(p: dict) -> str:
+    if p.get("staked"):
+        return f"{p['emissions']:,.2f} {p['emissions_symbol'] or 'AERO'} ({usd(p.get('emissions_usd'))}) unclaimed"
+    return f"{usd(p.get('fees_usd'))} in fees unclaimed"
+
+
+def carry(prev: dict, now: dict, at: float) -> dict:
+    """Adds what one snapshot can't know by itself: since when a position has been out of range, and
+    whether it's close to an edge. Changes `now` in place and returns it."""
+    for key, p in now.items():
+        was = prev.get(key) or {}
+        if p.get("cl") and p.get("in_range") is False:
+            p["out_since"] = was.get("out_since") if was.get("in_range") is False and was.get("out_since") else at
+        else:
+            p["out_since"] = None
+        p["near_edge"] = bool(p.get("in_range") and p.get("edge_pct") is not None and p["edge_pct"] <= EDGE_PCT)
+    return now
+
+
+def changes(prev: dict, now: dict, emissions_alert_usd: float | None = None, at: float | None = None) -> list[str]:
+    """Alerts worth sending: getting close to an edge, range changes, positions opened or closed,
+    emissions over a threshold."""
+    at = time.time() if at is None else at
     msgs: list[str] = []
     for key, p in now.items():
         was = prev.get(key)
-        name = f"{p['symbol']} #{p['id']}" if p["cl"] else p["symbol"]
-        who = short(p["wallet"])
+        name, who = name_of(p), short(p["wallet"])
+        where = range_text(p)
         if was is None:
             if prev:  # the first look isn't news
-                msgs.append(f"New position: {name} ({who}), worth {usd(p['value_usd'])}.")
+                state = "" if not p["cl"] else (", in range" if p["in_range"] else ", out of range")
+                msgs.append(f"New position: {name} ({who}), worth {usd(p['value_usd'])}{state}{f' ({where})' if where else ''}.")
             continue
+        earns = "AERO" if p.get("staked") else "fees"
+        if p.get("near_edge") and not was.get("near_edge") and was.get("in_range") is not False:
+            msgs.append(f"Close to the edge: {name} ({who}) is {p['edge_pct']:.2f}% from the {p['edge_side']} of its range ({where}). It stops earning {earns} if the price moves past it.")
         if p["cl"] and was.get("in_range") is True and p["in_range"] is False:
             side = "above" if (p["tick"] or 0) >= (p["tick_upper"] or 0) else "below"
-            msgs.append(f"Out of range: {name} ({who}). The price moved {side} your range, so it isn't earning fees.")
+            msgs.append(f"Out of range: {name} ({who}). The price moved {side} your range{f' ({where})' if where else ''}, so it isn't earning {earns}. So far: {earned_text(p)}.")
         if p["cl"] and was.get("in_range") is False and p["in_range"] is True:
-            msgs.append(f"Back in range: {name} ({who}). It's earning fees again.")
+            gone = f" after {duration(at - was['out_since'])} out" if was.get("out_since") else ""
+            msgs.append(f"Back in range: {name} ({who}){gone}. It's earning {earns} again{f' ({where})' if where else ''}.")
         if emissions_alert_usd and p["emissions_usd"] is not None:
             before = was.get("emissions_usd") or 0
             if before < emissions_alert_usd <= p["emissions_usd"]:
                 msgs.append(f"Emissions to claim: {name} ({who}) has {p['emissions']:,.2f} {p['emissions_symbol']} ({usd(p['emissions_usd'])}) unclaimed.")
     for key, was in prev.items():
         if key not in now:
-            name = f"{was['symbol']} #{was['id']}" if was["cl"] else was["symbol"]
-            msgs.append(f"Position closed or moved: {name} ({short(was['wallet'])}).")
+            msgs.append(f"Position closed or moved: {name_of(was)} ({short(was['wallet'])}).")
     return msgs
 
 
+def _line(p: dict, at: float) -> str:
+    if not p["cl"]:
+        state = ""
+    elif p["in_range"]:
+        state = " · in range" + (f", {p['edge_pct']:.2f}% from the {p['edge_side']}" if p.get("edge_pct") is not None else "")
+    else:
+        state = " · OUT OF RANGE" + (f" for {duration(at - p['out_since'])}" if p.get("out_since") else "")
+    apr = f" · APR {p['apr']:.1f}%" if p.get("apr") is not None else ""
+    where = range_text(p)
+    return f"• {name_of(p)}{' (staked)' if p.get('staked') else ''}: {usd(p['value_usd'])}{state}{apr}{f' · {where}' if where else ''} · {earned_text(p)}"
+
+
+def _totals(now: dict) -> str:
+    total = sum(p["value_usd"] or 0 for p in now.values())
+    unclaimed = sum((p.get("fees_usd") or 0) + (p.get("emissions_usd") or 0) for p in now.values())
+    return f"Total {usd(total)}, unclaimed {usd(unclaimed)}."
+
+
+def status(now: dict, wallets: int, at: float | None = None) -> str:
+    """The positions right now: the first message after setup, and the reply to /status."""
+    at = time.time() if at is None else at
+    if not now:
+        return f"Watching {wallets} wallet{'s' if wallets != 1 else ''}: no Aerodrome positions found yet. New ones show up within a check."
+    lines = [f"Watching {len(now)} Aerodrome position{'s' if len(now) != 1 else ''} across {wallets} wallet{'s' if wallets != 1 else ''}:"]
+    lines += [_line(p, at) for p in sorted(now.values(), key=lambda p: -(p["value_usd"] or 0))]
+    lines.append(_totals(now))
+    return "\n".join(lines)
+
+
 def summary(now: dict, when: datetime | None = None) -> str:
-    """The daily message: every position, its value, whether it's in range, and what's unclaimed."""
+    """The daily message: every position, its value, its range, and what's unclaimed."""
     when = when or datetime.now(timezone.utc)
     if not now:
         return f"Aerodrome summary, {when:%b %d}: no positions found for the watched wallets."
+    at = when.timestamp()
     lines = [f"Aerodrome summary, {when:%b %d}"]
-    total = fees = ems = 0.0
-    for p in sorted(now.values(), key=lambda p: -(p["value_usd"] or 0)):
-        name = f"{p['symbol']} #{p['id']}" if p["cl"] else p["symbol"]
-        state = "" if not p["cl"] else (" · in range" if p["in_range"] else " · OUT OF RANGE")
-        apr = f" · APR {p['apr']:.1f}%" if p["apr"] is not None else ""
-        lines.append(f"• {name}: {usd(p['value_usd'])}{state}{apr}, unclaimed {usd(p['fees_usd'])} fees + {p['emissions']:,.2f} {p['emissions_symbol']}")
-        total += p["value_usd"] or 0
-        fees += p["fees_usd"] or 0
-        ems += p["emissions_usd"] or 0
-    lines.append(f"Total {usd(total)}, unclaimed {usd(fees + ems)}.")
+    lines += [_line(p, at) for p in sorted(now.values(), key=lambda p: -(p["value_usd"] or 0))]
+    lines.append(_totals(now))
     return "\n".join(lines)

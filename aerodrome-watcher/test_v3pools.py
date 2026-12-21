@@ -123,8 +123,14 @@ class V3Pools(unittest.TestCase):
         self.assertAlmostEqual(r["fee"], 0.05)
         # Fees: (0.36 WETH x $3,000 + $540) an hour = $1,620/h; volume = fees / 0.05%.
         self.assertAlmostEqual(r["volume"], 1620 * 24 / 0.0005, delta=50)
-        # APR for stakers: $86,400/day of AERO on the staked three quarters of $60,000.
-        self.assertAlmostEqual(r["apr"], 86_400 * 365 / 45_000 * 100, delta=10)
+        # Stakers: $86,400/day of AERO on the staked three quarters of $60,000.
+        self.assertAlmostEqual(r["emissionsApr"], 86_400 * 365 / 45_000 * 100, delta=10)
+        # Unstaked liquidity: $1,620/h of fees on the other quarter.
+        self.assertAlmostEqual(r["feeApr"], 1620 * 24 * 365 / 15_000 * 100, delta=10)
+        self.assertEqual(r["apr"], max(r["emissionsApr"], r["feeApr"]))
+        self.assertTrue(r["hot"])
+        self.assertIn("aerodrome.finance/deposit", r["url"])
+        self.assertEqual(r["gauge"], GAUGE)
 
     def test_quiet_pool_spreads_rewards_over_the_real_time(self):
         global QUIET

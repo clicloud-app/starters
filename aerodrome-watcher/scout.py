@@ -40,7 +40,9 @@ def rank(pools: dict, limit: int = 10, min_tvl: float = 50_000, sort: str = "apr
     """The best pools by one measure, ignoring tiny ones (high APR on $500 of liquidity isn't real)."""
     key = SORTS.get(sort, "apr")
     rows = [p for p in pools.values() if (p.get("tvl") or 0) >= min_tvl]
-    rows.sort(key=lambda p: p.get(key) or 0, reverse=True)
+    # By APR, pools flagged "hot" (an APR over HOT_APR, usually a short-lived spike on thin staked
+    # liquidity) go after the steady ones instead of crowding the top; they're still listed.
+    rows.sort(key=lambda p: (not (key == "apr" and p.get("hot")), p.get(key) or 0), reverse=True)
     return rows[: max(1, min(limit, 50))]
 
 
