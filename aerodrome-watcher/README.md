@@ -32,7 +32,7 @@ Alerts: close to the edge of a range, out of range (with what it earned so far),
 
 In the service on CLI:
 
-1. **Paid API:** add paid routes for `/api/opportunities`, `/api/pools/*` and `/api/wallets/*` (for example $0.01 a call). Or ask your agent: `PUT /v1/services/<id>/paywall`.
+1. **Paid API:** the template turns on paid routes for `/api/opportunities`, `/api/pools/*` and `/api/wallets/*` at $0.01 a call. Change prices in the service's Paid API, or ask your agent: `PUT /v1/services/<id>/paywall`. An unpaid call gets a 402 with the price.
 2. **MCP tools:** turn on MCP at path `/mcp` with a price per tool (for example $0.02). Agents connect to the gateway URL CLI gives you, not the app; the app refuses calls that don't come through it.
 3. **Scoreboard:** set `CLI_API_KEY` to a CLI API key with only the **read** scope. The template already fills in `CLI_PROJECT_ID` and `CLI_SERVICE_ID`.
 
