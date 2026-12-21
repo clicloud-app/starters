@@ -26,3 +26,18 @@ class SlipstreamV3(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UncollectedFees(unittest.TestCase):
+    def test_counts_fees_earned_since_the_last_touch(self):
+        q = 2**128
+        liquidity = 0x2C7BD535BC6C
+        # Fee growth inside the range rose by 1e-12 USDC-units per unit of liquidity since the snapshot.
+        last = 5 * q
+        now = last + q // 10**6  # ~0.000001 raw units per liquidity
+        owed = chain.uncollected(0, now, last, liquidity)
+        self.assertEqual(owed, liquidity // 10**6)
+        self.assertEqual(chain.uncollected(7, last, last, liquidity), 7)  # nothing new: just what was settled
+
+    def test_growth_inside_wraps(self):
+        self.assertEqual(chain.uncollected(0, 3, 2**256 - 2**128 + 3, 1), 1)

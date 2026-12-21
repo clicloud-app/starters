@@ -218,7 +218,18 @@ _NFPM_ABI = [
 _FACTORY_ABI = [{"name": "getPool", "type": "function", "stateMutability": "view", "inputs": [{"name": "a", "type": "address"}, {"name": "b", "type": "address"}, {"name": "s", "type": "int24"}], "outputs": [{"name": "", "type": "address"}]}]
 _POOL_ABI = [{"name": "slot0", "type": "function", "stateMutability": "view", "inputs": [], "outputs": [
     {"name": "sqrtPriceX96", "type": "uint160"}, {"name": "tick", "type": "int24"}, {"name": "a", "type": "uint16"},
-    {"name": "b", "type": "uint16"}, {"name": "c", "type": "uint16"}, {"name": "d", "type": "bool"}]}]
+    {"name": "b", "type": "uint16"}, {"name": "c", "type": "uint16"}, {"name": "d", "type": "bool"}]},
+    {"name": "getFeeGrowthInside", "type": "function", "stateMutability": "view", "inputs": [
+        {"name": "tickLower", "type": "int24"}, {"name": "tickUpper", "type": "int24"}], "outputs": [
+        {"name": "feeGrowthInside0X128", "type": "uint256"}, {"name": "feeGrowthInside1X128", "type": "uint256"}]}]
+
+
+def uncollected(owed: int, growth_inside_now: int, growth_inside_last: int, liquidity: int) -> int:
+    """A position's fees not yet collected, in raw token units (Uniswap v3 maths).
+
+    tokensOwed only holds what was settled the last time the position was touched; everything earned
+    since sits in the pool's fee growth inside the range, past the position's last snapshot of it."""
+    return owed + ((growth_inside_now - growth_inside_last) % 2**256) * liquidity // 2**128
 _ERC20_ABI = [
     {"name": "symbol", "type": "function", "stateMutability": "view", "inputs": [], "outputs": [{"name": "", "type": "string"}]},
     {"name": "decimals", "type": "function", "stateMutability": "view", "inputs": [], "outputs": [{"name": "", "type": "uint8"}]},
@@ -279,6 +290,9 @@ async def _v3_positions(web3, wallet: str) -> dict:
         pool_addr = await _call(gate, factory.functions.getPool(t0, t1, spacing))
         pool = web3.eth.contract(address=pool_addr, abi=_POOL_ABI)
         sqrt_price, tick = (await _call(gate, pool.functions.slot0()))[:2]
+        inside0, inside1 = await _call(gate, pool.functions.getFeeGrowthInside(lo, hi))
+        owed0 = uncollected(owed0, inside0, p[8], liq)
+        owed1 = uncollected(owed1, inside1, p[9], liq)
         a0, a1 = amounts(liq, sqrt_price, lo, hi)
         (s0, d0), (s1, d1) = meta[t0], meta[t1]
         v0, v1 = a0 / 10**d0, a1 / 10**d1
