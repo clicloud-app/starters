@@ -313,8 +313,8 @@ async def _v3_positions(web3, wallet: str) -> dict:
 # factory. V3 gauges have no reward rate to read: emissions accrue in each pool's rewardGrowthGlobalX128
 # (and fees in feeGrowthGlobal0/1X128). So the scan reads those now and GROWTH_WINDOW_BLOCKS ago
 # (default 1,800, about an hour on Base): the change times the pool's liquidity is what it paid out.
-# Fees only accrue on swaps, so their change is exact for the window; the reward counter accrues with
-# time but is only written when the pool is touched, so emissions use the pool's lastUpdated() times.
+# Fees only accrue on swaps, so their change is exact for the window. Emissions use the reward counter
+# against the pool's seconds-per-staked-liquidity counter (see emission_rate), which is exact too.
 
 _V3_FACTORIES = [a.strip() for a in (os.environ.get("SLIPSTREAM_FACTORIES") or "0x9cb220581b91b0c83223012fe69688b92ad07a76").split(",") if a.strip()]
 _AERO = "0x940181a94A35A4569E4529A3CDfB74e38FD98631"
@@ -343,8 +343,9 @@ _V3_POOL_CALLS = {
     "feeGrowth0": ("0xf3058399", ["uint256"]),
     "feeGrowth1": ("0x46141319", ["uint256"]),
     "lastUpdated": ("0xd0b06f5d", ["uint48"]),
+    "secondsPerStaked": ("0x00d0139a", ["uint160"]),
 }
-_GROWTH = ("rewardGrowth", "feeGrowth0", "feeGrowth1", "lastUpdated")
+_GROWTH = ("rewardGrowth", "feeGrowth0", "feeGrowth1", "lastUpdated", "secondsPerStaked")
 _BALANCE = "0x70a08231"
 _SYMBOL, _DECIMALS = ("0x95d89b41", ["string"]), ("0x313ce567", ["uint8"])
 
@@ -388,6 +389,22 @@ def growth_per_second(now: int | None, then: int | None, liquidity: int, seconds
     return delta / Q128 * liquidity / seconds
 
 
+def emission_rate(growth_now, growth_then, sps_now, sps_then) -> float:
+    """Rewards per second over a window, exactly, however staked liquidity moved during it.
+
+    The pool keeps two running sums, both per unit of staked liquidity and updated together:
+    rewardGrowthGlobalX128 (rewards) and secondsPerStakedLiquidityCumulativeX128 (seconds). Rewards
+    stream at one rate, so the change in the first over the change in the second is that rate. (Using
+    one staked-liquidity reading instead swings wildly whenever the price crosses someone's range.)"""
+    if None in (growth_now, growth_then, sps_now, sps_then):
+        return 0.0
+    dg = (growth_now - growth_then) % 2**256
+    ds = (sps_now - sps_then) % 2**160
+    if dg > 2**255 or ds == 0 or ds > 2**159:
+        return 0.0
+    return dg / ds
+
+
 async def read_v3_pools(web3, prices_for=None) -> dict:
     """Every Slipstream V3 pool, as plain rows keyed by address (lower case), like scout.pool_row."""
     gate = asyncio.Semaphore(_CONCURRENCY)
@@ -412,14 +429,14 @@ async def read_v3_pools(web3, prices_for=None) -> dict:
     # pool doesn't read as "emissions off" every time nobody happened to trade it in the last hour.
     quiet = [i for i, p in enumerate(pools) if now[i * len(names) + names.index("lastUpdated")] == then[i * len(_GROWTH) + _GROWTH.index("lastUpdated")]]
     long_past = max(0, head - _LONG_WINDOW)
-    longer = await _multicall(web3, gate, [(pools[i], _V3_POOL_CALLS[k][0], _V3_POOL_CALLS[k][1]) for i in quiet for k in ("rewardGrowth", "lastUpdated")], block=long_past) if quiet else []
-    long_by_pool = {pools[i]: (longer[2 * j], longer[2 * j + 1]) for j, i in enumerate(quiet)}
+    longer = await _multicall(web3, gate, [(pools[i], _V3_POOL_CALLS[k][0], _V3_POOL_CALLS[k][1]) for i in quiet for k in ("rewardGrowth", "lastUpdated", "secondsPerStaked")], block=long_past) if quiet else []
+    long_by_pool = {pools[i]: tuple(longer[3 * j : 3 * j + 3]) for j, i in enumerate(quiet)}
     info = {}
     for i, p in enumerate(pools):
         row = dict(zip(names, now[i * len(names) : (i + 1) * len(names)]))
         row.update({f"{k}_then": v for k, v in zip(_GROWTH, then[i * len(_GROWTH) : (i + 1) * len(_GROWTH)])})
         if p in long_by_pool:
-            row["rewardGrowth_then"], row["lastUpdated_then"] = long_by_pool[p]
+            row["rewardGrowth_then"], row["lastUpdated_then"], row["secondsPerStaked_then"] = long_by_pool[p]
         if row["token0"] and row["token1"]:
             info[p] = row
 
@@ -439,11 +456,7 @@ async def read_v3_pools(web3, prices_for=None) -> dict:
         p0, p1 = prices.get(t0) or 0.0, prices.get(t1) or 0.0
         tvl = b0 / 10**d0 * p0 + b1 / 10**d1 * p1
         liq, staked = r["liquidity"] or 0, r["stakedLiquidity"] or 0
-        # The reward counter only moves when the pool is touched (a swap, a stake), so what it gained
-        # covers the time between its last update before the window and its last update now, which for
-        # a quiet pool is much longer than the window. Divide by that time, not by the window.
-        reward_secs = (r["lastUpdated"] or 0) - (r["lastUpdated_then"] or 0)
-        em_per_s = growth_per_second(r["rewardGrowth"], r["rewardGrowth_then"], staked, reward_secs) / 1e18 if reward_secs > 0 else 0.0  # AERO
+        em_per_s = emission_rate(r["rewardGrowth"], r["rewardGrowth_then"], r["secondsPerStaked"], r["secondsPerStaked_then"]) / 1e18  # AERO
         f0 = growth_per_second(r["feeGrowth0"], r["feeGrowth0_then"], max(liq - staked, 0), seconds) / 10**d0
         f1 = growth_per_second(r["feeGrowth1"], r["feeGrowth1_then"], max(liq - staked, 0), seconds) / 10**d1
         emissions_day = em_per_s * 86400 * aero_price

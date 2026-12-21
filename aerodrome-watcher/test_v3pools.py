@@ -27,7 +27,12 @@ def answers(block):
     else:
         last = 1_000_000 if later else last_then
     grew = later or (NO_HOUR and not long_ago)
+    # Seconds per unit of staked liquidity: the rewards above streamed over 1h (3h when QUIET, 22h when
+    # NO_HOUR), with 3e15 staked; the scan divides reward growth by this growth.
+    secs = 22 * 3600 if NO_HOUR else (3 * 3600 if QUIET else 3600)
+    sps = 7 * Q + (secs * Q) // (3 * 10**15) if grew else 7 * Q
     return {
+        ("00d0139a", POOL): (["uint160"], [sps % 2**160]),
         ("d0b06f5d", POOL): (["uint48"], [last]),
         ("efde4e64", FACTORY): (["uint256"], [1]),
         ("41d1de97", FACTORY): (["address"], [POOL]),
@@ -140,6 +145,12 @@ class V3Pools(unittest.TestCase):
             NO_HOUR = False
         # 3,600 AERO between updates 22 hours apart: still earning, not "emissions off".
         self.assertAlmostEqual(rows[POOL.lower()]["emissionsPerDay"], 3600 * 24 / 22, delta=5)
+
+    def test_emission_rate_ignores_liquidity_swings(self):
+        # 100 reward over 50 seconds, whatever the staked liquidity did meanwhile: 2 a second.
+        q = 2**128
+        self.assertAlmostEqual(chain.emission_rate(100 * q // 7 + q, q, 50 * q // 7 + 3 * q, 3 * q), 2.0, places=6)
+        self.assertEqual(chain.emission_rate(5, 5, 9, 9), 0.0)  # nothing moved: unknown, not infinite
 
     def test_growth_counter_wraps(self):
         self.assertGreater(chain.growth_per_second(5, 2**256 - 5, 10**18, 1), 0)
