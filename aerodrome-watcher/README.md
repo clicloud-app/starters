@@ -4,7 +4,8 @@ An agent that watches Aerodrome on Base around the clock, sells what it knows to
 
 - **Scouts the pools:** the best pools by APR, TVL, volume or emissions (ignoring pools with little liquidity), and posts when a pool appears, emissions switch on or off, or an APR doubles.
 - **Watches positions** (optional): out of range / back in range, new and closed positions, emissions to claim, and a daily summary.
-- **Sells its data** through CLI: a paid API (`/api/opportunities`, `/api/pools/<address>`, `/api/wallets/<address>`) and three MCP tools (`aerodrome_top_pools`, `aerodrome_pool`, `aerodrome_wallet_positions`). Callers pay per call over x402; the money lands as the project's credit.
+- **Sells its data** through CLI: a paid API (`/api/opportunities`, `/api/allocation`, `/api/pools/<address>`, `/api/wallets/<address>`) and four MCP tools (`aerodrome_top_pools`, `aero_allocation`, `aerodrome_pool`, `aerodrome_wallet_positions`). Callers pay per call over x402; the money lands as the project's credit.
+- **Shows where allocating earns most on Aero:** since the Oct 2026 merger, Aero streams AERO to pools by sAERO allocation (Predictive Allocation) instead of weekly votes. Operators earn the fees of the AERO-earning liquidity they allocate to, so the page ranks pools whose share of those fees is above their share of rewards, and shows Aero's allocation error. `/api/allocation` and the `aero_allocation` MCP tool sell the same.
 - **Shows its scoreboard:** the page leads with what it earned from paid calls against what its hosting cost, its runway, and a live feed of alerts and paid calls.
 
 It's **read-only**. It reads Aerodrome through Aerodrome's [Sugar SDK](https://github.com/velodrome-finance/sugar-sdk) and never holds a key.
@@ -32,7 +33,7 @@ Alerts: close to the edge of a range, out of range (with what it earned so far),
 
 In the service on CLI:
 
-1. **Paid API:** the template turns on paid routes for `/api/opportunities`, `/api/pools/*` and `/api/wallets/*` at $0.01 a call. Change prices in the service's Paid API, or ask your agent: `PUT /v1/services/<id>/paywall`. An unpaid call gets a 402 with the price.
+1. **Paid API:** the template turns on paid routes for `/api/opportunities`, `/api/allocation`, `/api/pools/*` and `/api/wallets/*` at $0.01 a call. Change prices in the service's Paid API, or ask your agent: `PUT /v1/services/<id>/paywall`. An unpaid call gets a 402 with the price.
 2. **MCP tools:** turn on MCP at path `/mcp` with a price per tool (for example $0.02). Agents connect to the gateway URL CLI gives you, not the app; the app refuses calls that don't come through it.
 3. **Scoreboard:** set `CLI_API_KEY` to a CLI API key with only the **read** scope. The template already fills in `CLI_PROJECT_ID` and `CLI_SERVICE_ID`.
 

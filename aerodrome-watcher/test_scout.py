@@ -81,7 +81,7 @@ class Mcp(unittest.TestCase):
         self.assertEqual(mcp.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}, t)["result"]["serverInfo"]["name"], "aerodrome-scout")
         self.assertIsNone(mcp.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}, t))
         names = [x["name"] for x in mcp.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, t)["result"]["tools"]]
-        self.assertEqual(names, ["aerodrome_top_pools", "aerodrome_pool", "aerodrome_wallet_positions"])
+        self.assertEqual(names, ["aerodrome_top_pools", "aero_allocation", "aerodrome_pool", "aerodrome_wallet_positions"])
         r = mcp.handle({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "aerodrome_top_pools", "arguments": {"limit": 5}}}, t)["result"]
         self.assertEqual(json.loads(r["content"][0]["text"])["pools"][0]["symbol"], "CL100-WETH/USDC")
         bad = mcp.handle({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "aerodrome_pool", "arguments": {"address": "nope"}}}, t)["result"]
@@ -135,7 +135,7 @@ class Server(unittest.TestCase):
         self.assertEqual(post({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, secret="wrong")[0], 403)
         code, body = post({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         self.assertEqual(code, 200)
-        self.assertEqual(len(json.loads(body)["result"]["tools"]), 3)
+        self.assertEqual(len(json.loads(body)["result"]["tools"]), 4)
         with urllib.request.urlopen(base + "/api/opportunities?sort=tvl") as r:
             self.assertEqual(json.loads(r.read())["sort"], "tvl")
 

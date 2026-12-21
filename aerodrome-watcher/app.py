@@ -253,6 +253,15 @@ class Watch:
             pools, at = dict(self.pools), self.scanned_at
         return {"scannedAt": at, "sort": sort, "pools": rank(pools, limit, self.min_tvl if min_tvl is None else min_tvl, sort)}
 
+    def allocation(self, limit: int = 10, min_fees: float = 25.0) -> dict:
+        """Aero's Predictive Allocation: where allocating sAERO earns most. Operators earn the trading fees of the
+        AERO-earning liquidity they allocate to, and a pool's AERO rewards follow its share of allocation. A pool
+        whose share of those fees is above its share of rewards is under-allocated: each unit allocated there earns
+        more fees. Aero calls the total mismatch "allocation error" (half the sum of |fee share − reward share|)."""
+        with self.lock:
+            pools, at = dict(self.pools), self.scanned_at
+        return allocation(pools, limit, min_fees, at)
+
     def pool(self, address: str) -> dict | None:
         with self.lock:
             return self.pools.get(address.lower())
@@ -400,6 +409,22 @@ def range_bar(p: dict, hist: list | None = None) -> str:
     )
 
 
+def allocation(pools: dict, limit: int = 10, min_fees: float = 25.0, at: float | None = None) -> dict:
+    rows = [{**p, "address": p.get("address") or k} for k, p in pools.items() if (p.get("operatorFeesPerDay") or 0) > 0 or (p.get("emissionsPerDay") or 0) > 0]
+    fees = sum(p.get("operatorFeesPerDay") or 0 for p in rows)
+    rewards = sum(p.get("emissionsPerDay") or 0 for p in rows)
+    out = []
+    for p in rows:
+        f, r = p.get("operatorFeesPerDay") or 0, p.get("emissionsPerDay") or 0
+        fs, rs = (f / fees if fees else 0), (r / rewards if rewards else 0)
+        out.append({"pool": p["address"], "symbol": p.get("symbol") or short(p["address"]), "url": p.get("url"), "tvl": p.get("tvl"), "operatorFeesPerDay": f, "rewardsPerDay": r,
+                    "feeShare": fs * 100, "rewardShare": rs * 100, "gap": (fs - rs) * 100, "rewardsPerFeeDollar": r / f if f else None})
+    error = sum(abs(o["feeShare"] - o["rewardShare"]) for o in out) / 2
+    best = sorted((o for o in out if o["operatorFeesPerDay"] >= min_fees), key=lambda o: -o["gap"])[:limit]
+    return {"scannedAt": at, "allocationError": error, "operatorFeesPerDay": fees, "rewardsPerDay": rewards,
+            "rewardsPerFeeDollar": rewards / fees if fees else None, "underAllocated": best}
+
+
 def next_epoch(at: float | None = None) -> float:
     """Aerodrome's weekly epoch flips at Thursday 00:00 UTC: new emissions follow that week's votes."""
     at = time.time() if at is None else at
@@ -545,7 +570,8 @@ def page(w: Watch, score: dict | None = None, key: str = "") -> str:
     if w.scout:
         scout_html = (
             "<div class=cols><section><h2>Best pools right now</h2>"
-            f"<p class=epoch>Emissions shift to this week's votes in {duration(next_epoch() - time.time())} (Thursday 00:00 UTC). The line under each pool is its APR over the last two days.</p>" + pools_html +
+            "<p class=epoch>Aero streams AERO to pools continuously, as sAERO holders allocate (Predictive Allocation). The line under each pool is its APR over the last two days.</p>" + pools_html +
+            allocation_html(w) +
             f"<p class=note>Scanned {ago(scanned)}. The full list, any pool, and any wallet's positions: <code>GET /api/opportunities</code> (paid per call over x402), or the MCP tools for agents.</p></section>"
             f"<section><h2>Live</h2><ul class=feed id=feed>{items or '<li class=empty>Alerts and paid calls show up here.</li>'}</ul></section></div>"
         )
@@ -636,6 +662,26 @@ def page(w: Watch, score: dict | None = None, key: str = "") -> str:
 </script></body></html>"""
 
 
+def allocation_html(w) -> str:
+    a = w.allocation(6)
+    if not a["underAllocated"]:
+        return ""
+    rows = "".join(
+        f"<tr><td><a href=\"{html.escape(o['url'] or '#')}\" target=_blank rel=noreferrer>{html.escape(o['symbol'])}</a></td><td class=n>{usd(o['operatorFeesPerDay'])}</td>"
+        f"<td class=n>{o['feeShare']:.1f}%</td><td class=n>{o['rewardShare']:.1f}%</td><td class=n><b class=e>+{o['gap']:.1f}</b></td></tr>"
+        for o in a["underAllocated"] if o["gap"] > 0
+    )
+    if not rows:
+        return ""
+    ratio = f" AERO rewards run at {a['rewardsPerFeeDollar']:.2f}× fees overall (Aero aims for about 1.2×)." if a["rewardsPerFeeDollar"] else ""
+    return (
+        "<h2 style=\"margin-top:28px\">Where allocating earns most</h2>"
+        f"<p class=epoch>sAERO operators earn the trading fees of the AERO-earning liquidity they allocate to. These pools earn a bigger share of those fees than of rewards, so each unit allocated earns more. Allocation error now: {a['allocationError']:.1f}%.{ratio} Fees are estimated from the last two days.</p>"
+        "<table><thead><tr><th>Pool</th><th class=n>Fees to operators/day</th><th class=n>Fee share</th><th class=n>Reward share</th><th class=n>Gap (pts)</th></tr></thead>"
+        f"<tbody>{rows}</tbody></table>"
+    )
+
+
 def watch_key() -> str | None:
     """The key that lets the page change the watched wallets: WATCH_KEY, or PAGE_KEY."""
     return (os.environ.get("WATCH_KEY") or os.environ.get("PAGE_KEY") or "").strip() or None
@@ -652,6 +698,12 @@ def api(w: Watch, path: str, query: str) -> tuple[int, dict]:
         except ValueError:
             return 400, {"error": "limit and min_tvl must be numbers"}
         return 200, w.top_pools(q.get("sort", "apr"), limit, min_tvl)
+    if path == "/api/allocation":
+        try:
+            limit, min_fees = int(q.get("limit", 10)), float(q.get("min_fees", 25))
+        except ValueError:
+            return 400, {"error": "limit and min_fees must be numbers"}
+        return 200, w.allocation(max(1, min(limit, 50)), min_fees)
     if path.startswith("/api/pools/"):
         addr = path.rsplit("/", 1)[-1]
         if not ADDRESS.match(addr):
@@ -672,7 +724,7 @@ def serve(w: Watch) -> None:
             path, _, query = self.path.partition("?")
             if path == "/health":
                 return self.reply(200, "application/json", b'{"ok": true}')
-            if path.startswith(("/api/opportunities", "/api/pools/", "/api/wallets/")):
+            if path.startswith(("/api/opportunities", "/api/allocation", "/api/pools/", "/api/wallets/")):
                 try:
                     code, data = api(w, path, query)
                 except Exception as e:  # noqa: BLE001

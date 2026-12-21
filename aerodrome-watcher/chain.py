@@ -313,7 +313,7 @@ async def _v3_positions(web3, wallet: str) -> dict:
     oracle = web3.eth.contract(address=_ORACLE, abi=_ORACLE_ABI)
     rates = await _call(gate, oracle.functions.getManyRatesToEthWithCustomConnectors(tokens, False, _CONNECTORS, 10))
     prices = usd_prices(dict(zip(tokens, rates)), {t: meta[t][1] for t in tokens})
-    aero_price = prices.get(web3.to_checksum_address(_AERO)) or 0.0
+    aero_price = _aero_price() or prices.get(web3.to_checksum_address(_AERO)) or 0.0
     out = {}
     for nfpm, pid, p, gauge in found:
         t0, t1, spacing, lo, hi, liq, owed0, owed1 = p[2], p[3], p[4], p[5], p[6], p[7], p[10], p[11]
@@ -373,7 +373,9 @@ async def _v3_positions(web3, wallet: str) -> dict:
 # against the pool's seconds-per-staked-liquidity counter (see emission_rate), which is exact too.
 
 _V3_FACTORIES = [a.strip() for a in (os.environ.get("SLIPSTREAM_FACTORIES") or "0x9cb220581b91b0c83223012fe69688b92ad07a76").split(",") if a.strip()]
-_AERO = "0x940181a94A35A4569E4529A3CDfB74e38FD98631"
+_AERO = "0x940181a94A35A4569E4529A3CDfB74e38FD98631"  # legacy AERO: what the oracle prices
+# Aero's AERO since the Oct 2026 merger (1:1 with legacy). Gauges pay this; it's priced first when it can be.
+_AERO_NEW = "0x3f5bF3EdAc59d650D8fDf9657a71F2f904A3a4Ee"
 _MULTICALL = "0xcA11bde05977b3631167028862bE2a173976CA11"
 _WINDOW = int(os.environ.get("GROWTH_WINDOW_BLOCKS") or 1800)
 _LONG_WINDOW = int(os.environ.get("GROWTH_LONG_WINDOW_BLOCKS") or 43_200)  # a day: for quiet pools
@@ -551,7 +553,7 @@ async def read_v3_pools(web3, prices_for=None) -> dict:
 
     prices = await (prices_for or _oracle_prices)(web3, gate, tokens, meta)
     rows = {}
-    aero_price = prices.get(web3.to_checksum_address(_AERO)) or 0.0
+    aero_price = (0.0 if prices_for else _aero_price()) or prices.get(web3.to_checksum_address(_AERO)) or 0.0
     for i, (p, r) in enumerate(info.items()):
         t0, t1 = r["token0"], r["token1"]
         (s0, d0), (s1, d1) = meta[t0], meta[t1]
@@ -564,6 +566,11 @@ async def read_v3_pools(web3, prices_for=None) -> dict:
         f1 = growth_per_second(r["feeGrowth1"], r["feeGrowth1_then"], max(liq - staked, 0), seconds) / 10**d1
         emissions_day = em_per_s * 86400 * aero_price
         fees_day = (f0 * p0 + f1 * p1) * 86400
+        # Staked (AERO-earning) liquidity pays the same fee per unit; under Aero those fees go to the sAERO
+        # operators allocating to the pool, so this is what allocating there earns (an estimate).
+        sf0 = growth_per_second(r["feeGrowth0"], r["feeGrowth0_then"], staked, seconds) / 10**d0
+        sf1 = growth_per_second(r["feeGrowth1"], r["feeGrowth1_then"], staked, seconds) / 10**d1
+        operator_fees_day = (sf0 * p0 + sf1 * p1) * 86400
         staked_tvl = tvl * staked / liq if liq else 0.0
         unstaked_tvl = max(tvl - staked_tvl, 0.0)
         # Two APRs, because they go to different people: staked liquidity earns AERO (its trading fees
@@ -588,11 +595,30 @@ async def read_v3_pools(web3, prices_for=None) -> dict:
             "gauge": r["gauge"],
             "volume": fees_day / (fee / 100) if fee else 0.0,
             "emissionsPerDay": emissions_day,
+            "operatorFeesPerDay": operator_fees_day,
             "emissionsToken": "AERO" if emissions_day else "",
         }
     _pool_rows.clear()
     _pool_rows.update(rows)
     return rows
+
+
+_aero_cache = {"price": 0.0, "at": 0.0}
+
+
+def _aero_price() -> float:
+    """Aero's AERO in USD from DefiLlama (cached 5 minutes); 0 when it can't be had."""
+    if time.time() - _aero_cache["at"] < 300:
+        return _aero_cache["price"]
+    try:
+        import requests
+
+        coins = requests.get(f"https://coins.llama.fi/prices/current/base:{_AERO_NEW}", timeout=10).json().get("coins", {})
+        _aero_cache["price"] = float(next(iter(coins.values()))["price"]) if coins else 0.0
+    except Exception:  # noqa: BLE001 - fall back to the legacy token's oracle price
+        _aero_cache["price"] = 0.0
+    _aero_cache["at"] = time.time()
+    return _aero_cache["price"]
 
 
 async def _oracle_prices(web3, gate, tokens: list[str], meta: dict) -> dict[str, float]:

@@ -27,6 +27,11 @@ TOOLS = [
         },
     },
     {
+        "name": "aero_allocation",
+        "description": "Where allocating sAERO on Aero earns most: pools whose share of operator fees is above their share of AERO rewards, and Aero's overall allocation error.",
+        "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 10}}},
+    },
+    {
         "name": "aerodrome_pool",
         "description": "One Aerodrome pool's TVL, APR, volume, fee and emissions, by its address.",
         "inputSchema": {"type": "object", "properties": {"address": {"type": "string", "description": "The pool's 0x address."}}, "required": ["address"]},
@@ -69,6 +74,8 @@ def handle(message: dict, tools) -> dict | None:
     try:
         if name == "aerodrome_top_pools":
             data = tools.top_pools(str(args.get("sort", "apr")), int(args.get("limit", 10)), float(args.get("min_tvl", 50_000)))
+        elif name == "aero_allocation":
+            data = tools.allocation(int(args.get("limit", 10)))
         elif name == "aerodrome_pool":
             addr = str(args.get("address", ""))
             if not ADDRESS.match(addr):
