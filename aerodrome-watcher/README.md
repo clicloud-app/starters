@@ -29,6 +29,8 @@ In the service on CLI:
 | `CHECK_EVERY_MINUTES` | How often to look at positions. Default 10. |
 | `SCAN_EVERY_MINUTES` | How often to scan every pool. Default 15. |
 | `RPC_TIMEOUT_SECONDS` | How long one RPC request may take. Default 180: Sugar reads every pool in a few large calls, which can take more than a minute on most providers. |
+| `SUGAR_CONCURRENCY` | How many Sugar requests run at once. Default 2: Aerodrome has tens of thousands of pools, and asking for every page at once times out on small instances. |
+| `POOLS_CACHE_MINUTES` | How long the position check reuses the last pool scan instead of reading every pool again. Default 20. |
 | `MIN_TVL` | Ignore pools with less liquidity than this, in dollars. Default 50000. |
 | `SUMMARY_HOUR_UTC` | Hour for the daily positions summary, 0–23. Default 13. `off` for none. |
 | `EMISSIONS_ALERT_USD` | Alert when a position's unclaimed emissions pass this many dollars. |
