@@ -32,6 +32,7 @@ In the service on CLI:
 | `SUGAR_CONCURRENCY` | How many Sugar requests run at once. Default 2: Aerodrome has tens of thousands of pools, and asking for every page at once times out on small instances. |
 | `POOLS_CACHE_MINUTES` | How long the position check reuses the last pool scan instead of reading every pool again. Default 20. |
 | `SLIPSTREAM_NFPMS` | Position managers to read concentrated positions from directly, comma-separated. Default: Aerodrome's Slipstream V3 (`0x4857DB576eE0e45F10525eC59527BfD10beeC60b`), which this Sugar release doesn't cover. |
+| `PRICE_EXTRA_TOKENS` | Extra token addresses to price, comma-separated. USDC, AERO, WETH and the main routing tokens are always priced. |
 | `MIN_TVL` | Ignore pools with less liquidity than this, in dollars. Default 50000. |
 | `SUMMARY_HOUR_UTC` | Hour for the daily positions summary, 0–23. Default 13. `off` for none. |
 | `EMISSIONS_ALERT_USD` | Alert when a position's unclaimed emissions pass this many dollars. |

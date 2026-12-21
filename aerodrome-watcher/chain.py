@@ -74,10 +74,14 @@ async def _apaginate(self, f):
 
 async def _get_prices(self, tokens, max_retries: int = 3):
     """Sugar's price read, as plain calls a few at a time (see _apaginate for why)."""
-    # Sugar only prices tokens it marks listed or emerging, and on Base that leaves out nearly everything
-    # (USDC and AERO included), so every APR and emission came out as 0. Price every token instead: the
-    # oracle returns 0 for the ones it can't route, which is the same as not asking.
-    request_tokens = list({t.token_address: t for t in tokens}.values())
+    # Sugar only prices tokens it marks listed or emerging, and on Base that leaves out USDC and AERO, so
+    # every APR and emission came out as 0. Pricing every token is ~1,000 oracle calls a scan, so add
+    # just the ones that matter: USDC, AERO, the native token and the oracle's routing tokens (WETH,
+    # cbBTC and the main stables), which together cover emissions and the TVL of the big pools.
+    must = {a.lower() for a in self.get_price_connectors()} | {self.settings.stable_token_addr.lower(), self.settings.token_addr.lower()}
+    must |= {a.strip().lower() for a in (os.environ.get("PRICE_EXTRA_TOKENS") or "").split(",") if a.strip()}
+    request_tokens = list({t.token_address: t for t in tokens
+                           if t.is_native or t.listed or t.emerging or t.token_address.lower() in must}.values())
     size = self.settings.price_batch_size
     chunks = [request_tokens[i : i + size] for i in range(0, len(request_tokens), size)]
     connectors = self.get_price_connectors()
