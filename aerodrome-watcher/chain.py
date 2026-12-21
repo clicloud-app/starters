@@ -4,8 +4,8 @@ Aerodrome has tens of thousands of pools, and Sugar reads them in pages. Out of 
 page at once, which on a small instance (and on most RPC plans) ends in timeouts: the replies pile up
 faster than they can be decoded. So this file:
 
-- reads a few pages at a time (SUGAR_CONCURRENCY, default 2), each request with a generous timeout
-  (RPC_TIMEOUT_SECONDS, default 180);
+- reads pages and prices as plain calls, a few at a time (SUGAR_CONCURRENCY, default 2), each with a
+  generous timeout (RPC_TIMEOUT_SECONDS, default 180) and a couple of retries;
 - reads the full pool list once and shares it between the pool scan and the position check for
   POOLS_CACHE_MINUTES (default 20), instead of each downloading everything again;
 - finds a wallet's positions with Sugar's positions() reader, which returns only that wallet's entries.
@@ -28,7 +28,6 @@ PUBLIC_RPC = "https://mainnet.base.org"
 
 _TIMEOUT = float(os.environ.get("RPC_TIMEOUT_SECONDS") or 180)
 _CONCURRENCY = max(1, int(os.environ.get("SUGAR_CONCURRENCY") or 2))
-_BATCH = max(1, int(os.environ.get("SUGAR_BATCH") or 2))
 _POOLS_TTL = float(os.environ.get("POOLS_CACHE_MINUTES") or 20) * 60
 
 # Sugar builds its own web3 provider, so wrap the class it uses to give every request the longer timeout.
@@ -44,53 +43,51 @@ if not getattr(_Provider, "_scout_timeout", False):
     _sugar_chains.AsyncHTTPProvider = _provider
 
 
+_RETRIES = 3
+
+
+async def _call(gate, fn):
+    """One eth_call, a few at a time across the app, retried a couple of times if the RPC hiccups."""
+    for attempt in range(_RETRIES):
+        try:
+            async with gate:
+                return await fn.call()
+        except Exception:  # noqa: BLE001 - retried, then raised to the caller with the real error
+            if attempt == _RETRIES - 1:
+                raise
+            await asyncio.sleep(1.5 * (attempt + 1))
+
+
 async def _apaginate(self, f):
-    """Sugar's pager, a few pages in flight instead of all of them."""
+    """Sugar's pager, as plain calls a few at a time.
+
+    Sugar sends its pages as JSON-RPC batches. Some RPC providers answer a batch short or out of order,
+    and web3 then pairs replies with the wrong requests, so pages (or prices) silently go missing. Plain
+    calls avoid that, and a small number in flight keeps a small instance from timing out.
+    """
     pool_count = await self.get_pool_count()
     gate = asyncio.Semaphore(_CONCURRENCY)
-
-    async def one(batch):
-        async with gate:
-            async with self.web3.batch_requests() as batcher:
-                for offset, limit in batch:
-                    batcher.add(f(limit, offset))
-                return [row for rows in await batcher.async_execute() for row in rows]
-
-    pages = await asyncio.gather(*[one(b) for b in self.get_pool_paginator(pool_count, batch_size=_BATCH)])
-    return [row for page in pages for row in page]
-
-
-_PRICE_GROUP = max(1, int(os.environ.get("SUGAR_PRICE_GROUP") or 8))
+    pages = [page for batch in self.get_pool_paginator(pool_count) for page in batch]
+    results = await asyncio.gather(*[_call(gate, f(limit, offset)) for offset, limit in pages])
+    return [row for rows in results for row in rows]
 
 
 async def _get_prices(self, tokens, max_retries: int = 3):
-    """Sugar's price read, sent as several small requests instead of one with every token in it."""
+    """Sugar's price read, as plain calls a few at a time (see _apaginate for why)."""
     request_tokens = self.get_price_request_tokens(list(tokens))
-    chunks = [request_tokens[i : i + self.settings.price_batch_size] for i in range(0, len(request_tokens), self.settings.price_batch_size)]
+    size = self.settings.price_batch_size
+    chunks = [request_tokens[i : i + size] for i in range(0, len(request_tokens), size)]
     connectors = self.get_price_connectors()
-
-    async def ask(cs):
-        out = []
-        for g in range(0, len(cs), _PRICE_GROUP):
-            async with self.web3.batch_requests() as b:
-                for c in cs[g : g + _PRICE_GROUP]:
-                    b.add(self.prices.functions.getManyRatesToEthWithCustomConnectors(
-                        [t.wrapped_token_address or t.token_address for t in c], False, connectors, self.settings.price_threshold_filter))
-                out.extend(await b.async_execute())
-        return out
-
-    results = await ask(chunks) if chunks else []
-    for _ in range(max_retries):
-        failed = [i for i, r in enumerate(results) if not isinstance(r, list)]
-        if not failed:
-            break
-        retry = await ask([chunks[i] for i in failed])
-        for j, i in enumerate(failed):
-            results[i] = retry[j]
-    bad = [r for r in results if not isinstance(r, list)]
-    if bad:
-        raise RuntimeError(f"price oracle: {len(bad)}/{len(results)} requests failed ({type(bad[0]).__name__}: {bad[0]})")
+    gate = asyncio.Semaphore(_CONCURRENCY)
+    results = await asyncio.gather(*[
+        _call(gate, self.prices.functions.getManyRatesToEthWithCustomConnectors(
+            [t.wrapped_token_address or t.token_address for t in c], False, connectors, self.settings.price_threshold_filter))
+        for c in chunks
+    ])
     rates = {t.token_address: r for c, rs in zip(chunks, results) for t, r in zip(c, rs)}
+    stable = self.settings.stable_token_addr
+    if stable in {t.token_address for t in tokens} and not rates.get(stable):
+        raise RuntimeError("the price oracle returned no USDC rate, so no prices can be worked out this time")
     return [rates.get(t.token_address, 0) for t in tokens]
 
 
