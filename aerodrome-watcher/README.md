@@ -21,6 +21,13 @@ Paste a bot token from @BotFather, open the scout's page and press **Connect Tel
 
 Alerts: close to the edge of a range, out of range (with what it earned so far), back in range (with how long it was out), new and closed positions, and a daily summary.
 
+## Show it off
+
+- **Range bars:** each position shows its band, the zones near its edges, today's price as a marker, and the last day's price under it. Out of range, it suggests a new range of the same width around today's price, with a link to fix it on Aerodrome (you sign; the scout never holds a key).
+- **Live page:** the scoreboard and the feed update every few seconds; paid calls flash in as they arrive.
+- **Share card:** `/card` is a page with a preview image (`/card.png`) for posting the scout on X or Telegram.
+- **A buyer agent:** `buyer_agent.py` is a second agent that pays for the scout's data over x402, so you can watch one agent pay another. See DEMO.md for a full demo run.
+
 ## Sell its data
 
 In the service on CLI:

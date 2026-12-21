@@ -40,7 +40,7 @@ import mcp
 import notify
 import telegram
 from scout import pool_news, rank
-from watcher import carry, changes, duration, name_of, num, range_text, short, status, summary, usd
+from watcher import EDGE_PCT, carry, changes, duration, fix_text, name_of, num, range_text, short, status, suggest_range, summary, usd
 
 ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
 
@@ -91,6 +91,11 @@ class Watch:
         self.test_at = 0.0
         self.wake = threading.Event()
         self.tg: dict = {}  # Telegram pairing (telegram.py), saved with the rest
+        self.muted_until = 0.0
+        # Drop 88.1: history for the charts. Price per position (24 hours of checks), and APR and TVL
+        # per pool with real liquidity (one point an hour, two days).
+        self.price_hist: dict[str, list] = {}
+        self.pool_hist: dict[str, list] = {}
         self.wallets_set = False  # True once /watch or /unwatch changed the list
         self.load()
         notify.CHAT = self.tg.get("chat")
@@ -101,6 +106,8 @@ class Watch:
             self.now, self.checked_at, self.summary_day = s.get("now", {}), s.get("checked_at"), s.get("summary_day")
             self.pools, self.scanned_at, self.feed = s.get("pools", {}), s.get("scanned_at"), s.get("feed", [])
             self.tg = s.get("telegram", {})
+            self.muted_until = s.get("muted_until", 0.0)
+            self.price_hist, self.pool_hist = s.get("price_hist", {}), s.get("pool_hist", {})
             if isinstance(s.get("wallets"), list):
                 # Changed from Telegram or the page: that list wins over WALLETS until it's changed again.
                 self.wallets, self.wallets_set = [w for w in s["wallets"] if ADDRESS.match(w)], True
@@ -110,7 +117,7 @@ class Watch:
     def save(self) -> None:
         try:
             notify.CHAT = self.tg.get("chat")
-            state = {"now": self.now, "checked_at": self.checked_at, "summary_day": self.summary_day, "pools": self.pools, "scanned_at": self.scanned_at, "feed": self.feed[-40:], "telegram": self.tg}
+            state = {"now": self.now, "checked_at": self.checked_at, "summary_day": self.summary_day, "pools": self.pools, "scanned_at": self.scanned_at, "feed": self.feed[-40:], "telegram": self.tg, "muted_until": self.muted_until, "price_hist": self.price_hist, "pool_hist": self.pool_hist}
             if self.wallets_set:
                 state["wallets"] = self.wallets
             state_path().write_text(json.dumps(state))
@@ -138,20 +145,57 @@ class Watch:
             prev, first = self.now, self.checked_at is None
             carry(prev, now, at)
             self.now, self.checked_at, self.error = now, at, None
+            for key, p in now.items():
+                if p.get("price"):
+                    h = self.price_hist.setdefault(key, [])
+                    h.append([round(at), p["price"]])
+                    del h[: max(0, len(h) - 300)]
+                    while h and h[0][0] < at - 86400:
+                        h.pop(0)
+            for key in list(self.price_hist):
+                if key not in now:
+                    del self.price_hist[key]
         if first:
             # The first message lists what it found, so setup ends with proof it works.
-            self.say(status(now, len(self.wallets), at))
+            self.say(status(now, len(self.wallets), at), self.buttons(None))
         for msg in changes(prev, now, self.emissions_alert, at):
-            self.say(msg)
+            about = next((p for p in now.values() if name_of(p) in msg), None) or next((p for p in prev.values() if name_of(p) in msg), None)
+            self.say(msg, self.buttons(about))
         day = datetime.now(timezone.utc)
         if self.summary_hour is not None and day.hour >= self.summary_hour and self.summary_day != day.strftime("%Y-%m-%d"):
             self.summary_day = day.strftime("%Y-%m-%d")
             notify.send(summary(now, day))
         self.save()
 
-    def say(self, text: str) -> None:
-        """An alert: sent to Telegram/Discord and kept for the page's live feed."""
-        notify.send(text)
+    def buttons(self, p: dict | None) -> list:
+        """The buttons under an alert in Telegram: the pool on Aerodrome, status, and mute."""
+        rows = []
+        if p and p.get("url"):
+            label = "Fix range on Aerodrome" if p.get("cl") and p.get("in_range") is False else "Open pool on Aerodrome"
+            rows.append([{"text": label, "url": p["url"]}])
+        rows.append([{"text": "Status", "callback_data": "status"}, {"text": "Mute 1h", "callback_data": "mute"}])
+        return rows
+
+    def mute(self, arg: str = "") -> str:
+        try:
+            hours = max(0.25, min(float(arg or 1), 72))
+        except ValueError:
+            return "Send /mute, or /mute 3 for three hours."
+        self.muted_until = time.time() + hours * 3600
+        self.save()
+        return f"Muted for {duration(hours * 3600)}. Alerts still show on the page; /unmute to hear them again."
+
+    def unmute(self, _arg: str = "") -> str:
+        self.muted_until = 0.0
+        self.save()
+        return "Alerts are back on."
+
+    def say(self, text: str, buttons: list | None = None) -> None:
+        """An alert: sent to Telegram/Discord (unless muted) and kept for the page's live feed."""
+        if time.time() >= self.muted_until:
+            notify.send(text, buttons) if buttons else notify.send(text)
+        else:
+            print(f"(muted) {text}", flush=True)
         with self.lock:
             self.feed.append({"at": time.time(), "text": text})
             del self.feed[:-40]
@@ -173,6 +217,20 @@ class Watch:
             self.scanning_since = None
         with self.lock:
             prev, self.pools, self.scanned_at, self.scan_error = self.pools, pools, time.time(), None
+            hour = int(time.time() // 3600) * 3600
+            for addr, p in pools.items():
+                if (p.get("tvl") or 0) < self.min_tvl:
+                    continue
+                h = self.pool_hist.setdefault(addr, [])
+                point = [hour, round(p.get("apr") or 0, 2), round(p.get("tvl") or 0)]
+                if h and h[-1][0] == hour:
+                    h[-1] = point
+                else:
+                    h.append(point)
+                del h[: max(0, len(h) - 48)]
+            for addr in list(self.pool_hist):
+                if addr not in pools:
+                    del self.pool_hist[addr]
         for msg in pool_news(prev, pools, self.min_tvl):
             self.say(msg)
         self.save()
@@ -257,6 +315,27 @@ class Watch:
         self.say(f"Test alert from your Aerodrome Scout. Alerts reach you here. Watching {len(self.wallets)} wallet{'s' if len(self.wallets) != 1 else ''}.")
         return f"Sent a test alert to {where}."
 
+    def live(self) -> dict:
+        """What the page polls every few seconds: the scoreboard and the newest feed lines."""
+        score = self.scoreboard()
+        with self.lock:
+            feed = list(self.feed)
+        for c in (score or {}).get("recent", []):
+            feed.append({"at": (c.get("at") or 0) / 1000, "text": f"Paid call: {money(c['amount'])} from {short(c['payer'])} for {c['path']}", "paid": True})
+        feed.sort(key=lambda f: f["at"], reverse=True)
+        return {"score": score, "feed": [{**f, "ago": ago(f["at"])} for f in feed[:14]]}
+
+    def card_facts(self) -> dict:
+        score = self.scoreboard() or {}
+        with self.lock:
+            now, pools = list(self.now.values()), dict(self.pools)
+        best = rank(pools, 1, self.min_tvl, "apr") if pools else []
+        return {
+            "earned": score.get("earned"), "hosting": score.get("hosting"), "cover": score.get("cover"), "days": score.get("days", 7),
+            "positions": len(now), "in_range": sum(1 for p in now if p.get("in_range")), "wallets": len(self.wallets),
+            "best_pool": best[0]["symbol"] if best else None, "best_apr": best[0]["apr"] if best else None,
+        }
+
     def loop(self) -> None:
         while True:
             if self.wallets:
@@ -281,6 +360,53 @@ def ago(ts: float | None) -> str:
 def kind_text(p: dict) -> str:
     kind = "concentrated" if p["cl"] else "basic"
     return kind if p.get("fee") is None else f"{kind} · {p['fee']:.2f}% fee"
+
+
+def spark(values: list[float], w: int = 96, h: int = 22, color: str = "var(--earn)") -> str:
+    """A tiny line chart (inline SVG), or nothing with fewer than two points."""
+    vals = [v for v in values if v is not None]
+    if len(vals) < 2:
+        return ""
+    lo, hi = min(vals), max(vals)
+    span = (hi - lo) or 1.0
+    pts = " ".join(f"{i * (w - 2) / (len(vals) - 1) + 1:.1f},{h - 2 - (v - lo) / span * (h - 4):.1f}" for i, v in enumerate(vals))
+    return f"<svg class=spark width={w} height={h} viewBox=\"0 0 {w} {h}\" aria-hidden=true><polyline points=\"{pts}\" fill=none stroke=\"{color}\" stroke-width=1.6 stroke-linejoin=round stroke-linecap=round /></svg>"
+
+
+def range_bar(p: dict, hist: list | None = None) -> str:
+    """A position's range as a bar: the band, the zones near its edges, the price as a marker (red
+    outside the band). The bar's span includes the last day's prices, so you see how far it has moved.
+    Inline SVG, no scripts."""
+    lo, hi, price = p.get("price_lower"), p.get("price_upper"), p.get("price")
+    if not (lo and hi and price and hi > lo):
+        return ""
+    prices = [x[1] for x in hist or []][-120:]
+    left, right = min([lo, price] + prices), max([hi, price] + prices)
+    pad = (right - left) * 0.18 or hi * 0.01
+    left, right = left - pad, right + pad
+    W, H = 220, 34
+    x = lambda v: 4 + (v - left) / (right - left) * (W - 8)  # noqa: E731
+    edge = (hi - lo) * min(0.45, EDGE_PCT / 100 * price / (hi - lo) * 1.0) if price else 0
+    color = "var(--bad)" if not p.get("in_range") else ("var(--cost)" if p.get("near_edge") else "var(--earn)")
+    line = ""
+    return (
+        f"<svg class=rbar width={W} height={H} viewBox=\"0 0 {W} {H}\" role=img aria-label=\"Price {num(price)}, range {num(lo)} to {num(hi)}\">"
+        f"<rect x=4 y=8 width={W - 8} height=18 rx=4 fill=\"#1a211c\" />"
+        f"<rect x={x(lo):.1f} y=8 width={x(hi) - x(lo):.1f} height=18 rx=4 fill=\"var(--earn)\" fill-opacity=.16 stroke=\"var(--earn)\" stroke-opacity=.5 />"
+        f"<rect x={x(lo):.1f} y=8 width={max(1.0, x(lo + edge) - x(lo)):.1f} height=18 fill=\"var(--cost)\" fill-opacity=.25 />"
+        f"<rect x={x(hi - edge):.1f} y=8 width={max(1.0, x(hi) - x(hi - edge)):.1f} height=18 fill=\"var(--cost)\" fill-opacity=.25 />"
+        f"{line}<line x1={x(price):.1f} x2={x(price):.1f} y1=3 y2=31 stroke=\"{color}\" stroke-width=2.5 stroke-linecap=round />"
+        "</svg>"
+    )
+
+
+def next_epoch(at: float | None = None) -> float:
+    """Aerodrome's weekly epoch flips at Thursday 00:00 UTC: new emissions follow that week's votes."""
+    at = time.time() if at is None else at
+    d = datetime.fromtimestamp(at, timezone.utc)
+    days = (3 - d.weekday()) % 7  # Monday is 0, Thursday 3
+    flip = d.replace(hour=0, minute=0, second=0, microsecond=0).timestamp() + days * 86400
+    return flip if flip > at else flip + 7 * 86400
 
 
 def money(x: float) -> str:
@@ -312,6 +438,10 @@ code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:#1b221c;
 .actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:0 0 28px}
 .btn{display:inline-block;background:var(--earn);color:#06120b;border:0;border-radius:99px;padding:8px 16px;font:600 14px/1.2 inherit;text-decoration:none;cursor:pointer}
 .btn.ghost{background:transparent;color:var(--text);border:1px solid var(--line)}
+.spark{display:block;margin-top:4px}.rbar{display:block}.share{color:var(--mute);font-size:12px}
+.feed li.empty{display:block}.feed li.new{animation:flash 2.4s ease-out}@keyframes flash{from{background:#1d3324}to{background:transparent}}
+@media (prefers-reduced-motion:reduce){.feed li.new{animation:none}}
+.epoch{color:var(--mute);font-size:13px;margin:-4px 0 12px}th{white-space:nowrap}section.pos{margin-top:44px}
 form.inline{display:flex;gap:8px;flex-wrap:wrap}input.addr{background:#0f1410;border:1px solid var(--line);border-radius:99px;color:var(--text);padding:8px 14px;font:13px ui-monospace,Menlo,monospace;min-width:300px}
 section+section{margin-top:40px}footer{margin-top:48px;color:var(--mute);font-size:13px}
 @media (max-width:760px){.stats{grid-template-columns:repeat(2,1fr)}.cols{grid-template-columns:1fr}}
@@ -360,12 +490,12 @@ def page(w: Watch, score: dict | None = None, key: str = "") -> str:
             f"<p class=lede>In the last {score['days']} days this agent earned <b class=e>{money(score['earned'])}</b> from other agents "
             f"and spent <b class=c>{money(score['hosting'])}</b> on its own hosting.</p>"
             "<dl class=stats>"
-            f"<div><dt>Earned from paid calls</dt><dd>{money(score['earned'])}</dd></div>"
-            f"<div><dt>Hosting cost</dt><dd>{money(score['hosting'])}</dd></div>"
-            f"<div><dt>Hosting it covers</dt><dd>{'—' if cover is None else f'{cover * 100:,.0f}%'}</dd></div>"
-            f"<div><dt>Runway at today's pace</dt><dd>{runway}</dd></div>"
+            f"<div><dt>Earned from paid calls</dt><dd id=s-earned>{money(score['earned'])}</dd></div>"
+            f"<div><dt>Hosting cost</dt><dd id=s-hosting>{money(score['hosting'])}</dd></div>"
+            f"<div><dt>Hosting it covers</dt><dd id=s-cover>{'—' if cover is None else f'{cover * 100:,.0f}%'}</dd></div>"
+            f"<div><dt>Runway at today's pace</dt><dd id=s-runway>{runway}</dd></div>"
             "</dl>"
-            f"<div class=bar role=img aria-label=\"Covers {0 if cover is None else min(cover, 1) * 100:.0f}% of its hosting\"><i style=\"width:{0 if cover is None else min(cover, 1) * 100:.0f}%\"></i></div>"
+            f"<div class=bar role=img aria-label=\"Covers {0 if cover is None else min(cover, 1) * 100:.0f}% of its hosting\"><i id=s-bar style=\"width:{0 if cover is None else min(cover, 1) * 100:.0f}%\"></i></div>"
         )
         for c in score.get("recent", []):
             feed.append({"at": (c.get("at") or 0) / 1000, "text": f"Paid call: {money(c['amount'])} from {short(c['payer'])} for {c['path']}", "paid": True})
@@ -386,9 +516,18 @@ def page(w: Watch, score: dict | None = None, key: str = "") -> str:
             return f"<td class=n>{p['apr']:,.1f}%</td><td class=n>—</td>"
         return f"<td class=n>{p['emissionsApr']:,.1f}%</td><td class=n>{p['feeApr']:,.1f}%</td>"
 
+    total_em = sum((p.get("emissionsPerDay") or 0) for p in pools.values()) or 0
+
+    def share(p: dict) -> str:
+        e = p.get("emissionsPerDay") or 0
+        return f"<div class=share>{e / total_em * 100:.0f}% of all AERO</div>" if total_em and e else ""
+
+    def trend(p: dict) -> str:
+        return spark([h[1] for h in w.pool_hist.get((p.get("address") or "").lower(), [])])
+
     rows = "".join(
-        f"<tr><td>{pool_name(p)}<div class=sub>{kind_text(p)}</div></td>{aprs(p)}"
-        f"<td class=n>{usd(p['tvl'])}</td><td class=n>{usd(p['emissionsPerDay'])}<div class=sub>{html.escape(p['emissionsToken'] or 'AERO')}/day</div></td></tr>"
+        f"<tr><td>{pool_name(p)}<div class=sub>{kind_text(p)}</div>{trend(p)}</td>{aprs(p)}"
+        f"<td class=n>{money(p['tvl'])}</td><td class=n>{money(p['emissionsPerDay'])}<div class=sub>{html.escape(p['emissionsToken'] or 'AERO')}/day</div>{share(p)}</td></tr>"
         for p in best
     )
     pools_html = (
@@ -401,9 +540,10 @@ def page(w: Watch, score: dict | None = None, key: str = "") -> str:
     items = "".join(f"<li><time>{ago(f['at'])}</time><span class={'paid' if f.get('paid') else ''}>{html.escape(f['text'])}</span></li>" for f in feed[:14])
     if w.scout:
         parts.append(
-            "<div class=cols><section><h2>Best pools right now</h2>" + pools_html +
+            "<div class=cols><section><h2>Best pools right now</h2>"
+            f"<p class=epoch>Emissions shift to this week's votes in {duration(next_epoch() - time.time())} (Thursday 00:00 UTC). The line under each pool is its APR over the last two days.</p>" + pools_html +
             f"<p class=note>Scanned {ago(scanned)}. The full list, any pool, and any wallet's positions: <code>GET /api/opportunities</code> (paid per call over x402), or the MCP tools for agents.</p></section>"
-            f"<section><h2>Live</h2>{'<ul class=feed>' + items + '</ul>' if items else '<p class=empty>Alerts and paid calls show up here.</p>'}</section></div>"
+            f"<section><h2>Live</h2><ul class=feed id=feed>{items or '<li class=empty>Alerts and paid calls show up here.</li>'}</ul></section></div>"
         )
 
     # Watched positions.
@@ -420,6 +560,15 @@ def page(w: Watch, score: dict | None = None, key: str = "") -> str:
                 out = f"<div class=sub>for {duration(t - p['out_since'])}</div>" if p.get("out_since") else ""
                 state = f"<span class=bad>Out of range</span>{out}"
             where = range_text(p)
+            hist = w.price_hist.get(next((k for k, v in now.items() if v is p), ""), [])
+            bar = range_bar(p, hist)
+            day = spark([h[1] for h in hist], 212, 20, "var(--mute)")
+            day = f"<div class=sub>{day}last 24h</div>" if day else ""
+            fix = ""
+            if p["cl"] and p["in_range"] is False and suggest_range(p):
+                sg = suggest_range(p)
+                link = f"<a href=\"{html.escape(p['url'])}\" target=_blank rel=noreferrer>Fix on Aerodrome</a>" if p.get("url") else ""
+                fix = f"<div class=sub>Suggested: {num(sg['lower'])}–{num(sg['upper'])} · {link}</div>"
             apr = f"{p['apr']:.1f}%" if p.get("apr") is not None else "—"
             name = html.escape(name_of(p))
             name = f"<a href=\"{html.escape(p['url'])}\" target=_blank rel=noreferrer>{name}</a>" if p.get("url") else name
@@ -430,7 +579,7 @@ def page(w: Watch, score: dict | None = None, key: str = "") -> str:
             prow.append(
                 "<tr>"
                 f"<td>{name}<div class=sub>{html.escape(short(p['wallet']))}{' · staked' if p['staked'] else ''}</div></td>"
-                f"<td>{state}</td><td>{html.escape(where) if where else '—'}</td><td class=n>{usd(p['value_usd'])}</td><td class=n>{apr}</td>"
+                f"<td>{state}</td><td>{bar}<div class=sub>{html.escape(where) if where else '—'}</div>{day}{fix}</td><td class=n>{usd(p['value_usd'])}</td><td class=n>{apr}</td>"
                 f"<td class=n>{earned}</td>"
                 "</tr>"
             )
@@ -439,15 +588,47 @@ def page(w: Watch, score: dict | None = None, key: str = "") -> str:
             if prow
             else "<p class=empty>No positions found for these wallets yet.</p>"
         )
-        parts.append(f"<section><h2>Watched positions · checked {ago(checked)}</h2>{ptable}</section>")
+        parts.append(f"<section class=pos><h2>Watched positions · checked {ago(checked)}</h2>{ptable}</section>")
 
     sends = ", ".join(notify.configured()) or "the logs"
     title = "Aerodrome Scout" if w.scout else "Aerodrome positions"
     return f"""<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-<meta http-equiv=refresh content=60><title>{title}</title><style>{CSS}</style></head><body><main>
+<meta http-equiv=refresh content=300><title>{title}</title><meta property=og:title content="{title}: an agent that pays its own way">
+<meta property=og:description content="Watches Aerodrome on Base, sells what it knows to other agents over x402, and pays for its own hosting on CLI.">
+<meta property=og:image content="/card.png"><meta name=twitter:card content=summary_large_image><style>{CSS}</style></head><body><main>
 <header class=top><h1>{title}</h1><p>An agent on Aerodrome · alerts to {html.escape(sends)} · read-only, never holds a key</p></header>
 {''.join(parts)}
-<footer>Runs on CLI and pays its way over x402: other agents pay per call, and that pays for its hosting.</footer></main></body></html>"""
+<footer>Runs on CLI and pays its way over x402: other agents pay per call, and that pays for its hosting. <a href=/card>Share card</a></footer></main>
+<script>
+// Live: the scoreboard and feed update every 5 seconds without reloading; new lines flash.
+(function () {{
+  var seen = {{}};
+  document.querySelectorAll("#feed li span").forEach(function (s) {{ seen[s.textContent] = 1; }});
+  function money(x) {{ return x < 1000 ? "$" + x.toFixed(2) : "$" + Math.round(x).toLocaleString(); }}
+  function esc(t) {{ var d = document.createElement("div"); d.textContent = t; return d.innerHTML; }}
+  function tick() {{
+    fetch("/api/live" + location.search).then(function (r) {{ return r.ok ? r.json() : null; }}).then(function (d) {{
+      if (!d) return;
+      var s = d.score;
+      if (s) {{
+        var set = function (id, v) {{ var el = document.getElementById(id); if (el) el.textContent = v; }};
+        set("s-earned", money(s.earned)); set("s-hosting", money(s.hosting));
+        set("s-cover", s.cover == null ? "—" : Math.round(s.cover * 100) + "%");
+        set("s-runway", s.runwayDays == null ? "—" : Math.round(s.runwayDays).toLocaleString() + " days");
+        var bar = document.getElementById("s-bar"); if (bar) bar.style.width = (s.cover == null ? 0 : Math.min(s.cover, 1) * 100) + "%";
+      }}
+      var ul = document.getElementById("feed");
+      if (ul && d.feed.length) {{
+        ul.innerHTML = d.feed.map(function (f) {{
+          var fresh = !seen[f.text]; seen[f.text] = 1;
+          return "<li" + (fresh ? " class=new" : "") + "><time>" + esc(f.ago) + "</time><span class=" + (f.paid ? "paid" : "") + ">" + esc(f.text) + "</span></li>";
+        }}).join("");
+      }}
+    }}).catch(function () {{}});
+  }}
+  setInterval(tick, 5000);
+}})();
+</script></body></html>"""
 
 
 def watch_key() -> str | None:
@@ -499,6 +680,20 @@ def serve(w: Watch) -> None:
                 with w.lock:
                     data = {"checkedAt": w.checked_at, "error": w.error, "positions": list(w.now.values())}
                 return self.reply(200, "application/json", json.dumps(data).encode())
+            if path == "/api/live":
+                return self.reply(200, "application/json", json.dumps(w.live()).encode())
+            if path == "/card.png":
+                import card
+
+                return self.reply(200, "image/png", card.png(w.card_facts()))
+            if path == "/card":
+                f = w.card_facts()
+                desc = (f"Earned {money(f['earned'])} from other agents, spent {money(f['hosting'])} on hosting." if f["earned"] is not None else "Watches Aerodrome on Base and sells what it knows to other agents over x402.")
+                body = (f"<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>Aerodrome Scout</title>"
+                        f"<meta property=og:title content=\"Aerodrome Scout: an agent that pays its own way\"><meta property=og:description content=\"{html.escape(desc)}\">"
+                        "<meta property=og:image content=/card.png><meta name=twitter:card content=summary_large_image>"
+                        f"<style>{CSS}</style></head><body><main><img src=/card.png alt=\"{html.escape(desc)}\" style=\"width:100%;border-radius:14px\"><p class=note><a href=/>Open the scout</a></p></main></body></html>")
+                return self.reply(200, "text/html; charset=utf-8", body.encode())
             if path == "/api/scoreboard":
                 return self.reply(200, "application/json", json.dumps(w.scoreboard()).encode())
             if path in ("/", "/index.html"):
@@ -559,7 +754,7 @@ def serve(w: Watch) -> None:
 
 if __name__ == "__main__":
     watch = Watch()
-    watch.bot = telegram.Bot(watch.tg, watch.save, {"status": watch.status_text, "pools": watch.pools_text, "watch": watch.watch_wallet, "unwatch": watch.unwatch_wallet, "test": watch.test_alert})
+    watch.bot = telegram.Bot(watch.tg, watch.save, {"status": watch.status_text, "pools": watch.pools_text, "watch": watch.watch_wallet, "unwatch": watch.unwatch_wallet, "test": watch.test_alert, "mute": watch.mute, "unmute": watch.unmute})
     watch.bot.start()
     threading.Thread(target=watch.loop, daemon=True).start()
     if watch.scout:

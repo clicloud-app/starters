@@ -12,6 +12,9 @@ Commands, from the connected chat only:
   /unwatch 0x…       stop watching it
   /test              send a test alert
   /disconnect        stop sending alerts here (the page shows a new link)
+  /mute              no alerts for an hour (/mute 3 for three hours); /unmute
+
+Alerts about a position come with buttons: open the pool on Aerodrome, status, mute for an hour.
 """
 from __future__ import annotations
 
@@ -25,7 +28,7 @@ import requests
 API = "https://api.telegram.org/bot{token}/{method}"
 HELP = (
     "Commands:\n/status: positions right now\n/pools: the best pools right now\n/watch 0x…: watch a wallet\n"
-    "/unwatch 0x…: stop watching it\n/test: send a test alert\n/disconnect: stop alerts here"
+    "/unwatch 0x…: stop watching it\n/test: send a test alert\n/mute: no alerts for an hour (/mute 3: three hours)\n/unmute\n/disconnect: stop alerts here"
 )
 
 
@@ -112,6 +115,16 @@ class Bot:
                 return chat_id, f"That didn't work: {e}"
         return chat_id, HELP
 
+    def callback(self, update: dict) -> tuple[str, str, str] | None:
+        """A button press under an alert: (callback id, chat id, reply). Same chat rule as commands."""
+        q = update.get("callback_query") or {}
+        chat = (q.get("message") or {}).get("chat") or {}
+        if not q or not self._allowed(chat):
+            return None
+        name = (q.get("data") or "").split(":", 1)[0]
+        fn = self.handlers.get(name)
+        return (q["id"], str(chat.get("id")), fn("") if fn else HELP) if fn else (q["id"], str(chat.get("id")), HELP)
+
     def run(self) -> None:
         """Long-polls Telegram for messages; runs in its own thread."""
         try:
@@ -123,7 +136,7 @@ class Bot:
         offset = self.state.get("offset", 0)
         while True:
             try:
-                updates = call("getUpdates", offset=offset, timeout=30, allowed_updates=["message", "channel_post"])
+                updates = call("getUpdates", offset=offset, timeout=30, allowed_updates=["message", "channel_post", "callback_query"])
                 self.error = None
             except Exception as e:  # noqa: BLE001
                 self.error = f"Telegram: {e}"
@@ -131,6 +144,15 @@ class Bot:
                 continue
             for u in updates or []:
                 offset = max(offset, u["update_id"] + 1)
+                if "callback_query" in u:
+                    cb = self.callback(u)
+                    try:
+                        call("answerCallbackQuery", callback_query_id=u["callback_query"]["id"])
+                        if cb:
+                            call("sendMessage", chat_id=cb[1], text=cb[2][:4000], disable_web_page_preview=True)
+                    except Exception as e:  # noqa: BLE001
+                        print(f"Couldn't answer a button on Telegram: {e}", flush=True)
+                    continue
                 out = self.handle(u)
                 if out:
                     try:

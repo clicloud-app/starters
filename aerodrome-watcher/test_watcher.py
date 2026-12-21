@@ -105,7 +105,7 @@ class App(unittest.TestCase):
         async def read(_wallets):
             return next(snaps)
 
-        with mock.patch("notify.send", sent.append):
+        with mock.patch("notify.send", lambda m, *_b: sent.append(m)):
             w = app.Watch()
             w.look(read)
             w.look(read)
@@ -124,7 +124,7 @@ class App(unittest.TestCase):
         async def boom(_w):
             raise ConnectionError("rpc down")
 
-        with mock.patch("notify.send", lambda _m: None):
+        with mock.patch("notify.send", lambda _m, *_b: None):
             w = app.Watch()
             w.look(ok)
             w.look(boom)

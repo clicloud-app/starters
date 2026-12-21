@@ -117,6 +117,24 @@ def earned_text(p: dict) -> str:
     return f"{usd(p.get('fees_usd'))} in fees unclaimed"
 
 
+def suggest_range(p: dict) -> dict | None:
+    """A fresh range for a position that's out of range: the same width, centred on today's price.
+    Read-only: it's a suggestion, the owner opens Aerodrome and signs it themselves."""
+    lo, hi, price = p.get("price_lower"), p.get("price_upper"), p.get("price")
+    if not (p.get("cl") and lo and hi and price and hi > lo):
+        return None
+    half = (hi / lo) ** 0.5
+    return {"lower": price / half, "upper": price * half, "width_pct": (hi / lo - 1) * 100}
+
+
+def fix_text(p: dict) -> str:
+    s = suggest_range(p)
+    if not s:
+        return ""
+    apr = f", where this pool pays about {p['apr']:,.0f}% APR" if p.get("apr") else ""
+    return f"To earn again: a range of {num(s['lower'])}–{num(s['upper'])} (the same {s['width_pct']:.1f}% width around today's price){apr}."
+
+
 def carry(prev: dict, now: dict, at: float) -> dict:
     """Adds what one snapshot can't know by itself: since when a position has been out of range, and
     whether it's close to an edge. Changes `now` in place and returns it."""
@@ -149,7 +167,8 @@ def changes(prev: dict, now: dict, emissions_alert_usd: float | None = None, at:
             msgs.append(f"Close to the edge: {name} ({who}) is {p['edge_pct']:.2f}% from the {p['edge_side']} of its range ({where}). It stops earning {earns} if the price moves past it.")
         if p["cl"] and was.get("in_range") is True and p["in_range"] is False:
             side = "above" if (p["tick"] or 0) >= (p["tick_upper"] or 0) else "below"
-            msgs.append(f"Out of range: {name} ({who}). The price moved {side} your range{f' ({where})' if where else ''}, so it isn't earning {earns}. So far: {earned_text(p)}.")
+            fix = fix_text(p)
+            msgs.append(f"Out of range: {name} ({who}). The price moved {side} your range{f' ({where})' if where else ''}, so it isn't earning {earns}. So far: {earned_text(p)}.{' ' + fix if fix else ''}")
         if p["cl"] and was.get("in_range") is False and p["in_range"] is True:
             gone = f" after {duration(at - was['out_since'])} out" if was.get("out_since") else ""
             msgs.append(f"Back in range: {name} ({who}){gone}. It's earning {earns} again{f' ({where})' if where else ''}.")

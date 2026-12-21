@@ -112,7 +112,7 @@ class Server(unittest.TestCase):
         async def second():
             return {**POOLS, "0x" + "c" * 40: row("0x" + "c" * 40, "CL1-USDC/USDT", 12.0, 90_000)}
 
-        with mock.patch("notify.send", sent.append):
+        with mock.patch("notify.send", lambda m, *_b: sent.append(m)):
             w.scan(first)
             w.scan(second)
         self.assertEqual(len(sent), 1)

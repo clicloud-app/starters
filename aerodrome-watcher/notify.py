@@ -13,11 +13,15 @@ def chat() -> str | None:
     return (os.environ.get("TELEGRAM_CHAT_ID") or "").strip() or CHAT
 
 
-def send(text: str) -> None:
+def send(text: str, buttons: list | None = None) -> None:
+    """`buttons`: Telegram rows of {"text", "url"} or {"text", "callback_data"} (Discord ignores them)."""
     print(text, flush=True)
     token, chat_id = os.environ.get("TELEGRAM_BOT_TOKEN"), chat()
     if token and chat_id:
-        _post(f"https://api.telegram.org/bot{token}/sendMessage", {"chat_id": chat_id, "text": text[:4000], "disable_web_page_preview": True}, "Telegram")
+        body = {"chat_id": chat_id, "text": text[:4000], "disable_web_page_preview": True}
+        if buttons:
+            body["reply_markup"] = {"inline_keyboard": buttons}
+        _post(f"https://api.telegram.org/bot{token}/sendMessage", body, "Telegram")
     hook = os.environ.get("DISCORD_WEBHOOK_URL")
     if hook:
         # Discord caps a message at 2,000 characters.
