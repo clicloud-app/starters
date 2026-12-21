@@ -87,7 +87,14 @@ async def _get_prices(self, tokens, max_retries: int = 3):
     rates = {t.token_address: r for c, rs in zip(chunks, results) for t, r in zip(c, rs)}
     stable = self.settings.stable_token_addr
     if stable in {t.token_address for t in tokens} and not rates.get(stable):
-        raise RuntimeError("the price oracle returned no USDC rate, so no prices can be worked out this time")
+        # Ask for USDC on its own: in a big request the oracle sometimes leaves it at 0.
+        asked = any(t.token_address == stable for t in request_tokens)
+        alone = await _call(gate, self.prices.functions.getManyRatesToEthWithCustomConnectors([stable], False, connectors, self.settings.price_threshold_filter))
+        print(f"USDC rate was {rates.get(stable)!r} in the batch (asked for it: {asked}); on its own: {alone!r}", flush=True)
+        if alone and alone[0]:
+            rates[stable] = alone[0]
+        else:
+            raise RuntimeError("the price oracle returned no USDC rate, so no prices can be worked out this time")
     return [rates.get(t.token_address, 0) for t in tokens]
 
 
