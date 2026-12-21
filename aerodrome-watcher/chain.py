@@ -313,6 +313,8 @@ async def _v3_positions(web3, wallet: str) -> dict:
 # factory. V3 gauges have no reward rate to read: emissions accrue in each pool's rewardGrowthGlobalX128
 # (and fees in feeGrowthGlobal0/1X128). So the scan reads those now and GROWTH_WINDOW_BLOCKS ago
 # (default 1,800, about an hour on Base): the change times the pool's liquidity is what it paid out.
+# Fees only accrue on swaps, so their change is exact for the window; the reward counter accrues with
+# time but is only written when the pool is touched, so emissions use the pool's lastUpdated() times.
 
 _V3_FACTORIES = [a.strip() for a in (os.environ.get("SLIPSTREAM_FACTORIES") or "0x9cb220581b91b0c83223012fe69688b92ad07a76").split(",") if a.strip()]
 _AERO = "0x940181a94A35A4569E4529A3CDfB74e38FD98631"
@@ -339,8 +341,9 @@ _V3_POOL_CALLS = {
     "rewardGrowth": ("0x57806ada", ["uint256"]),
     "feeGrowth0": ("0xf3058399", ["uint256"]),
     "feeGrowth1": ("0x46141319", ["uint256"]),
+    "lastUpdated": ("0xd0b06f5d", ["uint48"]),
 }
-_GROWTH = ("rewardGrowth", "feeGrowth0", "feeGrowth1")
+_GROWTH = ("rewardGrowth", "feeGrowth0", "feeGrowth1", "lastUpdated")
 _BALANCE = "0x70a08231"
 _SYMBOL, _DECIMALS = ("0x95d89b41", ["string"]), ("0x313ce567", ["uint8"])
 
@@ -427,7 +430,11 @@ async def read_v3_pools(web3, prices_for=None) -> dict:
         p0, p1 = prices.get(t0) or 0.0, prices.get(t1) or 0.0
         tvl = b0 / 10**d0 * p0 + b1 / 10**d1 * p1
         liq, staked = r["liquidity"] or 0, r["stakedLiquidity"] or 0
-        em_per_s = growth_per_second(r["rewardGrowth"], r["rewardGrowth_then"], staked, seconds) / 1e18  # AERO, 18 decimals
+        # The reward counter only moves when the pool is touched (a swap, a stake), so what it gained
+        # covers the time between its last update before the window and its last update now, which for
+        # a quiet pool is much longer than the window. Divide by that time, not by the window.
+        reward_secs = (r["lastUpdated"] or 0) - (r["lastUpdated_then"] or 0)
+        em_per_s = growth_per_second(r["rewardGrowth"], r["rewardGrowth_then"], staked, reward_secs) / 1e18 if reward_secs > 0 else 0.0  # AERO
         f0 = growth_per_second(r["feeGrowth0"], r["feeGrowth0_then"], max(liq - staked, 0), seconds) / 10**d0
         f1 = growth_per_second(r["feeGrowth1"], r["feeGrowth1_then"], max(liq - staked, 0), seconds) / 10**d1
         emissions_day = em_per_s * 86400 * aero_price

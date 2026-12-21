@@ -14,9 +14,14 @@ GAUGE = Web3.to_checksum_address("0x46a9dca72d78366571be583aa69c1dc16e6889fb")
 Q = 2**128
 
 
+QUIET = False  # set by a test: the pool went untouched for three hours before the window
+
+
 def answers(block):
     later = block == "latest"
+    last_then = 1_000_000 - (3 * 3600 if QUIET else 3600)
     return {
+        ("d0b06f5d", POOL): (["uint48"], [1_000_000 if later else last_then]),
         ("efde4e64", FACTORY): (["uint256"], [1]),
         ("41d1de97", FACTORY): (["address"], [POOL]),
         ("0dfe1681", POOL): (["address"], [WETH]),
@@ -108,6 +113,16 @@ class V3Pools(unittest.TestCase):
         self.assertAlmostEqual(r["volume"], 1620 * 24 / 0.0005, delta=50)
         # APR for stakers: $86,400/day of AERO on the staked three quarters of $60,000.
         self.assertAlmostEqual(r["apr"], 86_400 * 365 / 45_000 * 100, delta=10)
+
+    def test_quiet_pool_spreads_rewards_over_the_real_time(self):
+        global QUIET
+        QUIET = True
+        try:
+            rows = asyncio.run(chain.read_v3_pools(FakeWeb3(), prices_for=flat_prices))
+        finally:
+            QUIET = False
+        # The same 3,600 AERO, but it built up over three hours, not one: a third of the rate.
+        self.assertAlmostEqual(rows[POOL.lower()]["emissionsPerDay"], 3600 * 24 / 3, delta=5)
 
     def test_growth_counter_wraps(self):
         self.assertGreater(chain.growth_per_second(5, 2**256 - 5, 10**18, 1), 0)
