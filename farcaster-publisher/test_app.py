@@ -45,10 +45,10 @@ class Publisher(unittest.TestCase):
 
     def test_digest_reads_prices_moves_and_gas(self):
         px = {app.chain.KNOWN_WETH: 1476.0, "0x3f5bf3edac59d650d8fdf9657a71f2f904a3a4ee": 0.385, "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf": 44950.0}
-        moves = {"coins": {"base:0x4200000000000000000000000000000000000006": -3.74, "base:0x3f5bF3EdAc59d650D8fDf9657a71F2f904A3a4Ee": -5.66}}
+        moves = {"coins": {"base:0x4200000000000000000000000000000000000006": -3.74, "base:0x3f5bF3EdAc59d650D8fDf9657a71F2f904A3a4Ee": -5.66, "base:0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf": -0.02}}
         with mock.patch.object(app.chain, "prices", return_value=px), mock.patch.object(app.requests, "get", return_value=R(moves)), mock.patch.object(app.chain, "rpc", return_value=hex(5_000_000)):
             t = app.digest_text()
-        self.assertEqual(t, "Base today: ETH $1,476 (-3.7%) · AERO $0.3850 (-5.7%) · cbBTC $44,950 · gas 0.0050 gwei")
+        self.assertEqual(t, "Base today: ETH $1,476 (-3.7%) · AERO $0.3850 (-5.7%) · cbBTC $44,950 (flat) · gas 0.0050 gwei")
 
     def test_page_shows_dry_run(self):
         with mock.patch.object(app, "digest_text", return_value="Base today: …"), mock.patch.dict(os.environ, {"NEYNAR_API_KEY": ""}):

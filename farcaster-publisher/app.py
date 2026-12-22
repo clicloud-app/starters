@@ -110,7 +110,7 @@ def digest_text() -> str:
             continue
         move = next((v for k, v in ch.items() if k.lower() == f"base:{a.lower()}"), None)
         price = f"${p:,.0f}" if p >= 100 else f"${p:,.4f}" if p < 1 else f"${p:,.2f}"
-        parts.append(f"{name} {price}" + (f" ({move:+.1f}%)" if move is not None else ""))
+        parts.append(f"{name} {price}" + ("" if move is None else " (flat)" if abs(move) < 0.05 else f" ({move:+.1f}%)"))
     try:
         gwei = int(chain.rpc("eth_gasPrice", []), 16) / 1e9
         parts.append(f"gas {gwei:.4f} gwei")
