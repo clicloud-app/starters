@@ -6,6 +6,8 @@ import app
 
 
 class R:
+    status_code = 200
+
     def __init__(self, j):
         self.j = j
 

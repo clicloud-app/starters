@@ -160,7 +160,8 @@ def page() -> str:
         return agent.shell("<p class=empty>Add SAFES (Safe or wallet addresses on Base, comma-separated) in Variables to start watching.</p>")
     total = sum(r["totalUsd"] for r in rows)
     months = runway_months(total)
-    head = f"<p class=lede>{usd(total)} across {len(rows)} wallet{'s' if len(rows) != 1 else ''}" + (f", about <b class=e>{months:.1f} months</b> of runway." if months else ".") + "</p>"
+    span = "" if months is None else f", about <b class=e>{months:.1f} months</b> of runway" if months >= 0.1 else ", <b class=c>under a month</b> of runway"
+    head = f"<p class=lede>{usd(total)} across {len(rows)} wallet{'s' if len(rows) != 1 else ''}{span}.</p>"
     blocks = []
     for r in rows:
         signers = f"{r['threshold']} of {len(r['owners'])} signers · Safe {html.escape(r['version'] or '')}" if r["isSafe"] else "a wallet (not a Safe)"

@@ -129,8 +129,10 @@ class Web(unittest.TestCase):
     def test_page_shell_lists_paid_routes(self):
         a = kit_web.Agent("Test Agent", "Watches things")
         a.get("/api/x", lambda p, q: (200, {}), paid="Things")
+        a.get("/api/y/*", lambda p, q: (200, {}), paid="/api/y/0x… : One thing")
         page = a.shell("<p>body</p>")
         self.assertIn("GET /api/x", page)
+        self.assertIn("<code>GET /api/y/0x…</code> One thing", page)
         self.assertIn("Built for Base", page)
 
 

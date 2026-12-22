@@ -71,9 +71,16 @@ def relay() -> int:
     kinds = {k.strip() for k in (os.environ.get("RELAY_KINDS") or "").split(",") if k.strip()}
     n = 0
     for url in [u.strip().rstrip("/") for u in (os.environ.get("RELAY_FROM") or "").split(",") if u.strip()]:
-        try:
-            feed = requests.get(url + "/api/live", timeout=15).json().get("feed") or []
-        except (requests.RequestException, ValueError):
+        feed = None
+        for path in ("/api/live", "/live"):  # /live where /api/* is paid (the API Storefront)
+            try:
+                r = requests.get(url + path, timeout=15)
+                if r.status_code == 200:
+                    feed = r.json().get("feed") or []
+                    break
+            except (requests.RequestException, ValueError):
+                continue
+        if feed is None:
             continue
         with _lock:
             since = STATE["relayed"].get(url)

@@ -148,8 +148,14 @@ class Agent:
     def paid_html(self) -> str:
         if not self.paid:
             return ""
-        rows = "".join(f"<li><code>GET {html.escape(p)}</code> {html.escape(w)}</li>" for p, w in self.paid)
-        tools = f" and {len(self.tools)} MCP tools at <code>/mcp</code> through CLI's gateway" if self.tools else ""
+        def row(p: str, w: str) -> str:
+            # "example : what it returns" shows the example path; otherwise the route itself.
+            example, _, what = w.partition(" : ") if " : " in w else (p, "", w)
+            return f"<li><code>GET {html.escape(example.strip())}</code> {html.escape(what.strip())}</li>"
+
+        rows = "".join(row(p, w) for p, w in self.paid)
+        n = len(self.tools)
+        tools = f" and {n} MCP tool{'' if n == 1 else 's'} at <code>/mcp</code> through CLI's gateway" if n else ""
         return f"<section><h2>For other agents</h2><p class=note>Paid per call in USDC over x402 through CLI{tools}. An unpaid call gets a 402 with the price.</p><ul class=paid>{rows}</ul></section>"
 
     def shell(self, body: str, refresh: int = 120) -> str:
@@ -176,7 +182,7 @@ class Agent:
                     return self.reply(200, {"ok": True})
                 if path in ("/", ""):
                     return self.reply(200, page().encode(), "text/html; charset=utf-8")
-                if path == "/api/live":
+                if path in ("/api/live", "/live"):  # /live stays free even where /api/* is a paid route
                     return self.reply(200, {"state": agent.state, "feed": kit_notify.feed(20), "score": agent.scoreboard()})
                 fn = agent.routes.get(path) or next((f for p, f in agent.routes.items() if p.endswith("*") and path.startswith(p[:-1])), None)
                 if not fn:
