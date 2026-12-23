@@ -27,6 +27,7 @@ public repository `clicloud-app/starters`; each template points at one subfolder
 | `base-indexer` | Token indexer + Postgres | Every transfer of an ERC-20 in Postgres: holders, transfers, a JSON API |
 | `mint-page` | NFT mint page | Collectors mint your collection from their own wallet |
 | `usdc-checkout` | USDC checkout | Payment links in USDC, marked paid when the money arrives, with signed webhooks |
+| `data-judge` | Data Judge | An AI judge for training data with blind human checks; inspired by [Sapien](https://www.sapien.io) |
 
 Every app listens on `$PORT` and answers `GET /health`, which is how CLI knows it's up.
 
@@ -49,6 +50,7 @@ Each button opens CLI with the starter ready to deploy: you see what it is and w
 | Token indexer + Postgres | [![Deploy to CLI](https://api.clicloud.app/v1/deploy-button.svg)](https://app.clicloud.app/deploy?template=base-token-indexer) |
 | NFT mint page | [![Deploy to CLI](https://api.clicloud.app/v1/deploy-button.svg)](https://app.clicloud.app/deploy?template=base-mint-page) |
 | USDC checkout | [![Deploy to CLI](https://api.clicloud.app/v1/deploy-button.svg)](https://app.clicloud.app/deploy?template=base-usdc-checkout) |
+| Data Judge | [![Deploy to CLI](https://api.clicloud.app/v1/deploy-button.svg)](https://app.clicloud.app/deploy?template=starter-data-judge) |
 
 The Base starters hold no private keys: they read Base, and anything that moves funds happens in the user's own wallet.
 
