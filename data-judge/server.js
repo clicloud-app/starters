@@ -97,12 +97,19 @@ export class Judge {
       const f = finalOf(r, a.qualified);
       if (f) c[f.verdict]++; else if (r.status !== "pending") c.open++;
     }
-    return { dataset: d, rows, agreement: a, counts: c };
+    const failed = rows.filter((r) => r.status === "review" && !r.verdict && !r.human_verdict).length;
+    return { dataset: d, rows, agreement: a, counts: c, failed };
   }
 
   /** The next item for a person: low-confidence first, then blind checks. Blind checks never show the judge's answer. */
   async nextReview() {
     return (await this.db.query("SELECT i.*, d.name, d.rules FROM items i JOIN datasets d ON d.id = i.dataset_id WHERE i.status = 'review' ORDER BY i.sampled, i.id LIMIT 1")).rows[0] ?? null;
+  }
+
+  /** Puts items the judge couldn't answer (no verdict, no person yet) back in the queue. */
+  async retryFailed(datasetId) {
+    const r = await this.db.query("UPDATE items SET status = 'pending', attempts = 0, reason = NULL WHERE dataset_id = $1 AND verdict IS NULL AND human_verdict IS NULL AND status = 'review'", [datasetId]);
+    return r.rowCount;
   }
 
   async review(id, verdict, correction, reviewer) {
@@ -158,6 +165,7 @@ export function makeHandler(judge, env) {
         if (!env.ADMIN_KEY) return html(503, shell("Setup", "<h1>Set ADMIN_KEY first</h1>"));
         if (!isAdmin(key)) return html(200, shell("Datasets", `<h1>Datasets</h1><form method="post" class="row"><input type="password" name="key" placeholder="ADMIN_KEY" aria-label="Admin key"><button>Open</button></form>`));
         let msg = "";
+        if (form?.get("retry")) { const n = await judge.retryFailed(Number(form.get("retry"))); msg = `<p class="ok">${n} item${n === 1 ? "" : "s"} back with the judge.</p>`; }
         if (form?.get("data")) {
           try { const r = await judge.addDataset(form.get("name"), form.get("rules"), form.get("data")); msg = `<p class="ok">Added ${r.items} items. The judge is working through them.</p>`; }
           catch (e) { msg = `<p class="warn">${esc(e.message)}</p>`; }
@@ -173,6 +181,7 @@ export function makeHandler(judge, env) {
 <table><tr><th>Judged</th><th>Waiting for a person</th><th>Keep</th><th>Correct</th><th>Discard</th><th>Undecided</th><th>Judge vs people (blind)</th></tr>
 <tr><td>${c.total - c.pending} / ${c.total}</td><td>${c.review}</td><td><span class="tag keep">${c.keep}</span></td><td><span class="tag correct">${c.correct}</span></td><td><span class="tag discard">${c.discard}</span></td><td><span class="tag open">${c.open}</span></td>
 <td>${a.checks ? `${pct(a.rate)} of ${a.checks}` : "no checks yet"}<br>${a.qualified ? '<span class="ok">Qualified: its verdicts count</span>' : `<span class="warn">Not qualified yet${a.needed ? `: ${a.needed} more blind checks` : `: needs ${pct(cfg.qualifyAt)}`}</span>`}</td></tr></table>
+${s.failed ? `<form method="post" style="margin:8px 0"><input type="hidden" name="key" value="${esc(key)}"><input type="hidden" name="retry" value="${id}"><button class="ghost">Judge again: ${s.failed} the judge couldn't answer</button></form>` : ""}
 <p><a href="/api/datasets/${id}/export?key=${encodeURIComponent(key)}">Download the cleaned dataset</a> · <a href="/api/datasets/${id}/export?key=${encodeURIComponent(key)}&report=1">Quality report</a></p></div>`);
         }
         return html(200, shell("Datasets", `<h1>Datasets</h1><p class="muted">${judge.model.ready ? `Judge: ${esc(judge.model.model)}. ` : '<span class="warn">No AI model set up yet: turn on CLI\'s AI models or set OPENAI_API_KEY.</span> '}Unsure under ${pct(cfg.reviewBelow)} confidence goes to people; ${pct(cfg.sampleRate)} of the rest are checked blind. The judge qualifies at ${pct(cfg.qualifyAt)} agreement over ${cfg.minSamples} checks.</p>${msg}

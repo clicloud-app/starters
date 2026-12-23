@@ -49,23 +49,27 @@ export function makeSummarizer(env, fetchFn = fetch) {
     source = source.trim().slice(0, MAX_INPUT);
     if (source.length < 40) return { status: 400, body: { error: "Give some text (at least a couple of sentences) or a page address." } };
     if (!env.OPENAI_API_KEY) return { status: 503, body: { error: "No AI model is set up: add OPENAI_API_KEY, or turn on CLI's AI models." } };
-    const r = await fetchFn(`${base}/chat/completions`, {
+    const ask = (jsonMode) => fetchFn(`${base}/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${env.OPENAI_API_KEY}` },
       body: JSON.stringify({
         model: env.AI_MODEL || "gpt-4o-mini",
         max_tokens: 700,
-        response_format: { type: "json_object" },
+        ...(jsonMode ? { response_format: { type: "json_object" } } : {}),
         messages: [
           { role: "system", content: `Summarize the user's text ${style}. Answer only with JSON: {"summary": "2-3 sentences", "points": ["up to 5 short key points"]}. Use the text's language.` },
           { role: "user", content: source },
         ],
       }),
     });
-    const j = await r.json().catch(() => ({}));
+    // JSON mode where the provider has it; some OpenAI-compatible APIs (Anthropic's) refuse it, so ask again without.
+    let r = await ask(true);
+    let j = await r.json().catch(() => ({}));
+    if (!r.ok && r.status === 400 && /response_format/i.test(j?.error?.message ?? "")) { r = await ask(false); j = await r.json().catch(() => ({})); }
     if (!r.ok) return { status: 502, body: { error: j?.error?.message ?? "The model didn't answer." } };
     let out;
-    try { out = JSON.parse(j.choices?.[0]?.message?.content ?? ""); } catch { out = { summary: j.choices?.[0]?.message?.content ?? "", points: [] }; }
+    const content = String(j.choices?.[0]?.message?.content ?? "").replace(/^```(?:json)?\s*|\s*```$/g, "");
+    try { out = JSON.parse(content.slice(content.indexOf("{"), content.lastIndexOf("}") + 1) || content); } catch { out = { summary: content, points: [] }; }
     return { status: 200, body: { summary: String(out.summary ?? ""), points: Array.isArray(out.points) ? out.points.slice(0, 5).map(String) : [], chars: source.length } };
   };
 }

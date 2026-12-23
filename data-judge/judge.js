@@ -96,7 +96,9 @@ export function prompt(rules, item) {
 /** Reads the model's answer; anything malformed becomes a low-confidence "review" so a person decides. */
 export function parseVerdict(content) {
   let j;
-  try { j = JSON.parse(String(content).replace(/^```(?:json)?\s*|\s*```$/g, "")); } catch { return { verdict: null, reason: "The judge's answer wasn't valid JSON.", confidence: 0 }; }
+  const text = String(content).replace(/^```(?:json)?\s*|\s*```$/g, "");
+  const obj = text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1);
+  try { j = JSON.parse(obj || text); } catch { return { verdict: null, reason: "The judge's answer wasn't valid JSON.", confidence: 0 }; }
   const verdict = VERDICTS.includes(j.verdict) ? j.verdict : null;
   const confidence = Math.min(Math.max(Number(j.confidence) || 0, 0), 1);
   return { verdict, correction: verdict === "correct" ? String(j.correction ?? "").slice(0, 20_000) : null, reason: String(j.reason ?? "").slice(0, 500), confidence: verdict ? confidence : 0 };
@@ -152,18 +154,26 @@ export function exportDataset(dataset, rows, cfg) {
 
 /** Asks an OpenAI-compatible model to judge one item. */
 export function makeModel(env, fetchFn = fetch) {
+  let jsonModeOk = true;
   const base = (env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, "");
   return {
     ready: !!env.OPENAI_API_KEY,
     model: env.AI_MODEL || "gpt-4o-mini",
     async judge(rules, item) {
-      const r = await fetchFn(`${base}/chat/completions`, {
+      const ask = (jsonMode) => fetchFn(`${base}/chat/completions`, {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${env.OPENAI_API_KEY}` },
-        body: JSON.stringify({ model: env.AI_MODEL || "gpt-4o-mini", max_tokens: 400, temperature: 0, response_format: { type: "json_object" }, messages: prompt(rules, item) }),
+        body: JSON.stringify({ model: env.AI_MODEL || "gpt-4o-mini", max_tokens: 400, temperature: 0, ...(jsonMode ? { response_format: { type: "json_object" } } : {}), messages: prompt(rules, item) }),
         signal: AbortSignal.timeout(60_000),
       });
-      const j = await r.json().catch(() => ({}));
+      // JSON mode where the provider has it; some OpenAI-compatible APIs (Anthropic's) refuse it, so ask again without.
+      let r = await ask(jsonModeOk);
+      let j = await r.json().catch(() => ({}));
+      if (!r.ok && r.status === 400 && jsonModeOk && /response_format/i.test(j?.error?.message ?? "")) {
+        jsonModeOk = false;
+        r = await ask(false);
+        j = await r.json().catch(() => ({}));
+      }
       if (!r.ok) throw Object.assign(new Error(j?.error?.message ?? `The model answered ${r.status}`), { status: r.status });
       return parseVerdict(j.choices?.[0]?.message?.content ?? "");
     },

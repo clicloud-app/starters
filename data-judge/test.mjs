@@ -63,6 +63,18 @@ test("asks the model with the rules and reads its JSON", async () => {
   assert.equal(sent.temperature, 0);
 });
 
+test("asks again without JSON mode when a provider refuses it (Anthropic's OpenAI-compatible API)", async () => {
+  const bodies = [];
+  const m = makeModel({ OPENAI_API_KEY: "k" }, async (_u, init) => {
+    const b = JSON.parse(init.body); bodies.push(b);
+    if (b.response_format) return { ok: false, status: 400, json: async () => ({ error: { message: "response_format.type: Input should be 'json_schema'" } }) };
+    return { ok: true, json: async () => ({ choices: [{ message: { content: 'Here you go: {"verdict":"discard","reason":"spam","confidence":0.95}' } }] }) };
+  });
+  assert.equal((await m.judge("r", { input: "x" })).verdict, "discard");
+  await m.judge("r", { input: "y" });
+  assert.deepEqual(bodies.map((b) => !!b.response_format), [true, false, false]);
+});
+
 // The whole loop on a real Postgres when TEST_DATABASE_URL is set.
 test("judges a dataset, routes to people, qualifies and exports", { skip: !process.env.TEST_DATABASE_URL }, async () => {
   const { default: pg } = await import("pg");
@@ -97,5 +109,10 @@ test("judges a dataset, routes to people, qualifies and exports", { skip: !proce
   assert.equal(exp.body.trim().split("\n").length, 3);
   assert.equal((await call("GET", `/api/datasets/${id}/export?key=nope`)).status, 401);
   assert.match((await call("GET", "/admin?key=adm")).body, /Qualified/);
+  // An item the judge couldn't answer goes back to it with "Judge again".
+  const { id: d2 } = await judge.addDataset("t2", "r", '{"input":"zz","label":"x"}');
+  await db.query("UPDATE items SET status = 'review', attempts = 3 WHERE dataset_id = $1", [d2]);
+  assert.equal(await judge.retryFailed(d2), 1);
+  assert.equal((await db.query("SELECT status FROM items WHERE dataset_id = $1", [d2])).rows[0].status, "pending");
   await db.end();
 });

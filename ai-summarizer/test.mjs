@@ -28,3 +28,10 @@ test("reads a page when given a URL", async () => {
   const r = await makeSummarizer({ OPENAI_API_KEY: "k" }, fetchFn)({ url: "https://example.com/post" });
   assert.equal(r.body.summary, "Page.");
 });
+
+test("asks again without JSON mode when a provider refuses it", async () => {
+  const modes = [];
+  const fetchFn = async (_u, init) => { const b = JSON.parse(init.body); modes.push(!!b.response_format); return b.response_format ? { ok: false, status: 400, json: async () => ({ error: { message: "response_format.type: Input should be 'json_schema'" } }) } : { ok: true, json: async () => ({ choices: [{ message: { content: '```json\n{"summary":"S.","points":["p"]}\n```' } }] }) }; };
+  const r = await makeSummarizer({ OPENAI_API_KEY: "k" }, fetchFn)({ text: long });
+  assert.deepEqual([r.status, r.body.summary, modes], [200, "S.", [true, false]]);
+});
