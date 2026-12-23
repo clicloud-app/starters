@@ -10,9 +10,9 @@
 // AI_MODEL (CLI's AI models or your own, any OpenAI-compatible API), COINGECKO_API_KEY (optional).
 import { createServer } from "node:http";
 import { timingSafeEqual } from "node:crypto";
-import { gecko, notify, ledgerHtml, usd, pct, compact, ATTRIBUTION } from "./gecko.js";
+import { gecko, notify, usd, pct, compact } from "./gecko.js";
+import { shell, stat, esc, cls, hhmm, short } from "./gecko-ui.js";
 
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const same = (a, b) => !!a && !!b && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 export const SCHEMA = "CREATE TABLE IF NOT EXISTS briefs (id BIGSERIAL PRIMARY KEY, day DATE NOT NULL UNIQUE, text TEXT NOT NULL, by_ai BOOLEAN NOT NULL, data JSONB NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now())";
 
@@ -77,18 +77,20 @@ export function makeBrief(db, env, { g = gecko(env), send = (t) => notify(env, t
   return { write, tick, state, g };
 }
 
-const CSS = `body{margin:0;font:17px/1.65 Georgia,'Iowan Old Style',serif;background:#fbfaf6;color:#1f1d18}main{max-width:700px;margin:0 auto;padding:40px 22px 60px}h1{font:700 1.6rem system-ui,sans-serif;margin:0}.muted{color:#6d685c;font:14px system-ui,sans-serif}.brief{white-space:pre-wrap;background:#fff;border:1px solid #e8e3d6;border-radius:12px;padding:20px 22px;margin:18px 0}h2{font:600 1rem system-ui,sans-serif;margin:28px 0 8px}details{font:14px system-ui,sans-serif;margin:6px 0}summary{cursor:pointer}a{color:#1f4fd1}table{width:100%;border-collapse:collapse}td,th{padding:5px;border-bottom:1px solid #eee;text-align:left}.n{text-align:right}footer{margin-top:30px}`;
+const READ = "white-space:pre-wrap;font-size:16.5px;line-height:1.7;max-width:68ch";
 
 export async function page(b, env) {
   const rows = (await b.db.query("SELECT day, text, by_ai FROM briefs ORDER BY day DESC LIMIT 30")).rows;
   const [latest, ...older] = rows;
   const day = (d) => new Date(d).toISOString().slice(0, 10);
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Market Brief</title><style>${CSS}</style></head><body><main>
-<h1>Market Brief</h1><p class="muted">A short daily brief from live CoinGecko data${env.OPENAI_API_KEY ? ", written by an AI model" : ""}. New every day at ${Number(env.BRIEF_HOUR_UTC) || 13}:00 UTC.${b.state.lastError ? ` Last problem: ${esc(b.state.lastError)}` : ""}</p>
-${latest ? `<p class="muted">${esc(day(latest.day))}${latest.by_ai ? " · written by AI from the data" : " · data only"}</p><div class="brief">${esc(latest.text)}</div>` : '<div class="brief muted">The first brief arrives at the next brief hour.</div>'}
-${older.length ? `<h2>Earlier</h2>${older.map((r) => `<details><summary>${esc(day(r.day))}</summary><div class="brief">${esc(r.text)}</div></details>`).join("")}` : ""}
-<details><summary>What the data cost</summary>${ledgerHtml(b.g, esc)}</details>
-<footer class="muted">${ATTRIBUTION}. Not financial advice.</footer></main></body></html>`;
+  const body = `${b.state.lastError ? `<p class="warn">Last problem: ${esc(b.state.lastError)}</p>` : ""}
+${latest ? `<section class="panel" style="padding:22px 26px"><div class="k">${esc(day(latest.day))}${latest.by_ai ? " · written by AI from the data" : " · data only"}</div><div style="${READ};margin-top:10px">${esc(latest.text)}</div></section>` : '<section class="panel"><p class="empty">The first brief arrives at the next brief hour.</p></section>'}
+${older.length ? `<h2>Earlier</h2>${older.map((r) => `<details class="panel"><summary>${esc(day(r.day))}</summary><div style="${READ};margin-top:10px">${esc(r.text)}</div></details>`).join("")}` : ""}
+<p class="muted" style="font-size:13.5px">Not financial advice.</p>`;
+  return shell({
+    title: "Market Brief", g: b.g, body,
+    sub: `A short daily brief from live CoinGecko data${env.OPENAI_API_KEY ? ", written by an AI model" : ""}. New every day at ${Number(env.BRIEF_HOUR_UTC) || 13}:00 UTC.`,
+  });
 }
 
 if (process.argv[1] === import.meta.filename) {

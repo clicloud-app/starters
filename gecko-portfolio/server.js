@@ -11,9 +11,9 @@
 import { createServer } from "node:http";
 import { erc20Abi, formatUnits, getAddress } from "viem";
 import { client, isAddress } from "./chain.js";
-import { gecko, notify, ledgerHtml, usd, pct, compact, ATTRIBUTION } from "./gecko.js";
+import { gecko, notify, usd, pct, compact } from "./gecko.js";
+import { shell, esc, cls, hhmm, short } from "./gecko-ui.js";
 
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 /** Common tokens on Base, counted for every wallet. ETH is the native coin. */
 export const COMMON = [
@@ -100,18 +100,18 @@ export function makePortfolio(env, { g = gecko(env), c = client(env), send = (t)
   return { state, check, g, wallets, tokens };
 }
 
-const CSS = `body{margin:0;font:15px/1.5 system-ui,sans-serif;background:#f4f6fb;color:#0f1626}main{max-width:900px;margin:0 auto;padding:30px 20px 48px}h1{margin:0;font-size:1.5rem}.total{font-size:2.6rem;font-weight:800;margin:6px 0 0;font-variant-numeric:tabular-nums}h2{font-size:1.05rem;margin:0}.muted{color:#5b647a}.card{background:#fff;border:1px solid #e1e6f0;border-radius:12px;padding:14px 16px;margin:14px 0}table{width:100%;border-collapse:collapse;margin-top:6px}td,th{padding:7px 6px;border-bottom:1px solid #eef1f6;text-align:left}th{font-size:12px;color:#5b647a}.n{text-align:right;font-variant-numeric:tabular-nums}.up{color:#11703a}.down{color:#b3261e}.bad{color:#b3261e}.row{display:flex;justify-content:space-between;align-items:baseline}a{color:#2459c9}code{font-size:12px}footer{margin-top:28px;font-size:13px;color:#5b647a}`;
-const cls = (n) => (Number(n) >= 0 ? "up" : "down");
-
 export function page(p) {
   const s = p.state;
-  const wallets = s.wallets.map((w) => `<div class="card"><div class="row"><h2>${esc(w.label)} <a class="muted" href="https://basescan.org/address/${esc(w.address)}"><code>${esc(w.address.slice(0, 6))}…${esc(w.address.slice(-4))}</code></a></h2><div><b>${usd(w.value)}</b> <span class="${cls(w.change24h)}">${pct(w.change24h)}</span></div></div>
-<table><tr><th>Token</th><th class="n">Amount</th><th class="n">Price</th><th class="n">24h</th><th class="n">Value</th></tr>${w.rows.map((r) => `<tr><td>${esc(r.symbol)}</td><td class="n">${r.amount.toLocaleString("en-US", { maximumFractionDigits: 4 })}</td><td class="n">${usd(r.price)}</td><td class="n ${cls(r.change24h)}">${pct(r.change24h)}</td><td class="n">${r.value == null ? "–" : usd(r.value)}</td></tr>`).join("") || '<tr><td class="muted">Nothing held</td></tr>'}</table></div>`).join("");
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="refresh" content="120"><title>Portfolio</title><style>${CSS}</style></head><body><main>
-<h1>Portfolio</h1><div class="total">${usd(s.total)}</div><p class="muted"><span class="${cls(s.change24h)}">${pct(s.change24h)}</span> in 24h · ${s.wallets.length} wallet${s.wallets.length === 1 ? "" : "s"} on Base · ${s.updatedAt ? `updated ${esc(new Date(s.updatedAt).toISOString().slice(11, 16))} UTC` : "loading…"}${s.error ? ` · <span class="bad">${esc(s.error)}</span>` : ""}</p>
-${wallets}
-<div class="card"><h2>What the data cost</h2>${ledgerHtml(p.g, esc)}</div>
-<footer>Balances read from Base. Prices: ${ATTRIBUTION}. Tokens counted: ETH, ${esc(p.tokens.map(([l]) => l).filter(Boolean).join(", "))}${p.tokens.some(([l]) => !l) ? " and your TOKENS" : ""}.</footer></main></body></html>`;
+  const wallets = s.wallets.map((w) => `<section class="panel"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap"><h3>${esc(w.label)} <a class="muted" href="https://basescan.org/address/${esc(w.address)}"><code>${esc(short(w.address))}</code></a></h3><div><b>${usd(w.value)}</b> <span class="${cls(w.change24h)}">${pct(w.change24h)}</span></div></div>
+<table><tr><th>Token</th><th class="n">Amount</th><th class="n">Price</th><th class="n">24h</th><th class="n">Value</th></tr>${w.rows.map((r) => `<tr><td><b>${esc(r.symbol)}</b></td><td class="n">${r.amount.toLocaleString("en-US", { maximumFractionDigits: 4 })}</td><td class="n">${usd(r.price)}</td><td class="n ${cls(r.change24h)}">${pct(r.change24h)}</td><td class="n">${r.value == null ? "–" : usd(r.value)}</td></tr>`).join("") || '<tr><td class="empty">Nothing held</td></tr>'}</table></section>`).join("");
+  const body = `${s.error ? `<p class="warn">${esc(s.error)}</p>` : ""}
+<div class="k">Total across ${s.wallets.length} wallet${s.wallets.length === 1 ? "" : "s"} on Base</div><div class="big">${usd(s.total)}</div><div class="${cls(s.change24h)}" style="font-weight:600">${pct(s.change24h)} in 24h</div>
+${wallets}`;
+  return shell({
+    title: "Portfolio", g: p.g, refresh: 120, body,
+    sub: `Balances read straight from Base, priced with CoinGecko. Counts ETH, ${esc(p.tokens.map(([l]) => l).filter(Boolean).join(", "))}${p.tokens.some(([l]) => !l) ? " and your TOKENS" : ""}.`,
+    side: s.updatedAt ? `Updated ${esc(hhmm(s.updatedAt))}` : "Loading…",
+  });
 }
 
 if (process.argv[1] === import.meta.filename) {

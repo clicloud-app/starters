@@ -8,9 +8,9 @@
 // project), LINKS ("Label|https://url" pairs separated by ;), ACCENT (a CSS colour), BUY_URL (where to
 // buy, optional), COINGECKO_API_KEY (optional; otherwise x402 via "Paying for APIs", or the free APIs).
 import { createServer } from "node:http";
-import { gecko, ledgerHtml, usd, pct, compact, ATTRIBUTION } from "./gecko.js";
+import { gecko, usd, pct, compact } from "./gecko.js";
+import { shell, stat, esc, cls, hhmm, short } from "./gecko-ui.js";
 
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const safeUrl = (u) => (/^https:\/\/[^\s"'<>]+$/.test(u || "") ? u : null);
 
 export function parseLinks(raw) {
@@ -42,24 +42,24 @@ export function makeHub(env, g = gecko(env)) {
 }
 
 export function page(h, t, env) {
-  const accent = /^(#[0-9a-f]{3,8}|[a-z]+)$/i.test(env.ACCENT || "") ? env.ACCENT : "#3b5bdb";
   const links = parseLinks(env.LINKS);
   const cg = t.coingeckoId ? `https://www.coingecko.com/en/coins/${encodeURIComponent(t.coingeckoId)}` : null;
   const buy = safeUrl(env.BUY_URL);
-  const stat = (k, v, extra = "") => `<div class="stat"><div class="k">${k}</div><div class="v ${extra}">${v}</div></div>`;
   const chartPool = t.pools[0];
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${esc(t.name)} (${esc(t.symbol)})</title>
-<meta name="description" content="${esc((env.ABOUT || `${t.name} on ${t.network}`).slice(0, 160))}"><meta property="og:title" content="${esc(t.name)} (${esc(t.symbol)})">${t.image ? `<meta property="og:image" content="${esc(t.image)}">` : ""}
-<style>body{margin:0;font:16px/1.55 system-ui,sans-serif;background:#f5f6fa;color:#11141c}main{max-width:980px;margin:0 auto;padding:34px 20px 56px}.head{display:flex;align-items:center;gap:16px}.head img{width:56px;height:56px;border-radius:50%}h1{margin:0;font-size:1.8rem}.price{font-size:2.4rem;font-weight:800;font-variant-numeric:tabular-nums;margin:14px 0 0}.up{color:#11703a}.down{color:#b3261e}.muted{color:#5b6274}.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:20px 0}.stat{background:#fff;border:1px solid #e2e5ee;border-radius:12px;padding:12px 14px}.k{font-size:12px;color:#5b6274}.v{font-weight:700;font-variant-numeric:tabular-nums}iframe{width:100%;height:460px;border:0;border-radius:12px;background:#fff}.links{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}.links a{padding:8px 14px;border-radius:99px;border:1.5px solid ${accent};color:${accent};text-decoration:none;font-weight:600;font-size:14px}.links a.buy{background:${accent};color:#fff}.card{background:#fff;border:1px solid #e2e5ee;border-radius:12px;padding:14px 16px;margin:16px 0}table{width:100%;border-collapse:collapse}td,th{padding:7px 6px;border-bottom:1px solid #eef0f5;text-align:left}th{font-size:12px;color:#5b6274}.n{text-align:right;font-variant-numeric:tabular-nums}code{font-size:12px}a{color:${accent}}footer{margin-top:28px;font-size:13px;color:#5b6274}</style></head><body><main>
-<div class="head">${t.image ? `<img src="${esc(t.image)}" alt="">` : ""}<div><h1>${esc(t.name)} <span class="muted">${esc(t.symbol)}</span></h1><div class="muted">on ${esc(t.network)} · <code>${esc(t.address)}</code></div></div></div>
-<div class="price">${usd(t.priceUsd)} <span class="${Number(t.change24h) >= 0 ? "up" : "down"}" style="font-size:1.1rem">${pct(t.change24h)} 24h</span></div>
-${env.ABOUT ? `<p>${esc(env.ABOUT)}</p>` : ""}
-<div class="links">${buy ? `<a class="buy" href="${esc(buy)}" rel="noopener">Buy ${esc(t.symbol)}</a>` : ""}${cg ? `<a href="${esc(cg)}" rel="noopener">CoinGecko</a>` : ""}<a href="https://www.geckoterminal.com/${esc(t.network)}/tokens/${esc(t.address)}" rel="noopener">GeckoTerminal</a>${links.map((l) => `<a href="${esc(l.url)}" rel="noopener">${esc(l.label)}</a>`).join("")}</div>
+  const btn = "display:inline-block;padding:9px 16px;border-radius:99px;border:1.5px solid var(--accent);text-decoration:none;font-weight:600;font-size:14px";
+  const head = `<meta name="description" content="${esc((env.ABOUT || `${t.name} on ${t.network}`).slice(0, 160))}"><meta property="og:title" content="${esc(t.name)} (${esc(t.symbol)})">${t.image ? `<meta property="og:image" content="${esc(t.image)}">` : ""}`;
+  const body = `<div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap">${t.image ? `<img src="${esc(t.image)}" alt="" width="64" height="64" style="border-radius:50%">` : ""}<div><div class="big">${usd(t.priceUsd)}</div><div class="${cls(t.change24h)}" style="font-weight:600">${pct(t.change24h)} in 24h</div></div></div>
+${env.ABOUT ? `<p style="max-width:66ch;font-size:16px">${esc(env.ABOUT)}</p>` : ""}
+<div style="display:flex;flex-wrap:wrap;gap:8px;margin:18px 0">${buy ? `<a style="${btn};background:var(--accent);color:var(--panel)" href="${esc(buy)}" rel="noopener">Buy ${esc(t.symbol)}</a>` : ""}${cg ? `<a style="${btn}" href="${esc(cg)}" rel="noopener">CoinGecko</a>` : ""}<a style="${btn}" href="https://www.geckoterminal.com/${esc(t.network)}/tokens/${esc(t.address)}" rel="noopener">GeckoTerminal</a>${links.map((l) => `<a style="${btn}" href="${esc(l.url)}" rel="noopener">${esc(l.label)}</a>`).join("")}</div>
 <div class="stats">${stat("Market cap", t.marketCap ? compact(t.marketCap) : "–")}${stat("Fully diluted value", compact(t.fdv))}${stat("Liquidity", compact(t.liquidity))}${stat("24h volume", compact(t.volume24h))}${Number.isFinite(t.supply) ? stat("Total supply", Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 2 }).format(t.supply)) : ""}</div>
-${chartPool ? `<iframe title="${esc(t.symbol)} price chart" loading="lazy" src="https://www.geckoterminal.com/${esc(t.network)}/pools/${esc(chartPool.address)}?embed=1&info=0&swaps=1&light_chart=1"></iframe>` : ""}
-<div class="card"><b>Pools</b><table><tr><th>Pool</th><th>DEX</th><th class="n">Liquidity</th><th class="n">24h volume</th><th class="n">24h</th></tr>${t.pools.slice(0, 8).map((p) => `<tr><td><a href="https://www.geckoterminal.com/${esc(t.network)}/pools/${esc(p.address)}">${esc(p.name)}</a></td><td>${esc(p.dex)}</td><td class="n">${compact(p.liquidity)}</td><td class="n">${compact(p.volume24h)}</td><td class="n ${p.change24h >= 0 ? "up" : "down"}">${pct(p.change24h)}</td></tr>`).join("")}</table></div>
-<details class="card"><summary class="muted">What the data cost</summary>${ledgerHtml(h.g, esc)}</details>
-<footer>${ATTRIBUTION} · updated ${esc(t.updatedAt.slice(11, 16))} UTC · <a href="/api/token">JSON</a></footer></main></body></html>`;
+${chartPool ? `<iframe style="height:460px" title="${esc(t.symbol)} price chart" loading="lazy" src="https://www.geckoterminal.com/${esc(t.network)}/pools/${esc(chartPool.address)}?embed=1&info=0&swaps=1&light_chart=1"></iframe>` : ""}
+<section class="panel"><h2>Pools</h2><table><tr><th>Pool</th><th>DEX</th><th class="n">Liquidity</th><th class="n">24h volume</th><th class="n">24h</th></tr>${t.pools.slice(0, 8).map((p) => `<tr><td><a href="https://www.geckoterminal.com/${esc(t.network)}/pools/${esc(p.address)}">${esc(p.name)}</a></td><td>${esc(p.dex)}</td><td class="n">${compact(p.liquidity)}</td><td class="n">${compact(p.volume24h)}</td><td class="n ${cls(p.change24h)}">${pct(p.change24h)}</td></tr>`).join("")}</table></section>`;
+  return shell({
+    title: `${t.name} (${t.symbol})`, g: h.g, head, body, accent: env.ACCENT,
+    sub: `On ${esc(t.network)} · <code>${esc(t.address)}</code>`,
+    side: `Updated ${esc(t.updatedAt.slice(11, 16))} UTC`,
+    footer: `<a href="/api/token">JSON</a>`,
+  });
 }
 
 if (process.argv[1] === import.meta.filename) {

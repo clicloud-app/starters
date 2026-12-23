@@ -10,9 +10,9 @@
 //
 // The score is a quick, transparent read of liquidity and trading, not financial advice or an audit.
 import { createServer } from "node:http";
-import { gecko, ledgerHtml, compact, pct, usd, ATTRIBUTION } from "./gecko.js";
+import { gecko, compact, pct, usd } from "./gecko.js";
+import { shell, stat, esc, cls, hhmm, short } from "./gecko-ui.js";
 
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 export const DEFAULT_EXAMPLES = "base:0x398BcB3B6140374F8abdf4b2e6599F2e5aE96174,base:0x940181a94A35A4569E4529A3CDfB74e38FD98631,base:0x0b3e328455c4059EEb9e3f84b5543F74E24e7E1b";
 
 /**
@@ -73,19 +73,21 @@ export function makeScorer(env, g = gecko(env)) {
   return { scoreToken, g };
 }
 
-const CSS = `body{margin:0;font:15px/1.55 system-ui,sans-serif;background:#faf8f3;color:#1b1a17}main{max-width:860px;margin:0 auto;padding:32px 20px 48px}h1{margin:0;font-size:1.7rem}.muted{color:#6a665c}code{background:#efece3;padding:2px 6px;border-radius:5px;font-size:13px}pre{background:#1b1a17;color:#f3f0e6;padding:14px;border-radius:10px;overflow:auto;font-size:13px}.card{background:#fff;border:1px solid #e7e3d7;border-radius:12px;padding:16px 18px;margin:12px 0}.top{display:flex;align-items:center;gap:16px}.badge{width:64px;height:64px;border-radius:14px;display:grid;place-items:center;font-size:1.6rem;font-weight:800;color:#fff}.A{background:#11703a}.B{background:#4d7c0f}.C{background:#a16207}.D{background:#c2410c}.E{background:#b91c1c}ul{margin:8px 0 0;padding-left:18px}li{margin:3px 0}.pts{color:#6a665c;font-variant-numeric:tabular-nums}a{color:#2459c9}footer{margin-top:28px;font-size:13px;color:#6a665c}`;
+const GRADE = { A: "var(--up)", B: "#5b8c16", C: "#b7791f", D: "#c25a1c", E: "var(--down)" };
 
 export function page(s, examples) {
-  const cards = examples.map((x) => x.error ? `<div class="card muted">${esc(x.id)}: ${esc(x.error)}</div>` : `<div class="card"><div class="top"><div class="badge ${x.grade}">${x.score}</div><div><b>${esc(x.name)} (${esc(x.symbol)})</b><br><span class="muted">${esc(x.network)} · ${usd(x.priceUsd)} · grade ${x.grade}</span></div></div><ul>${x.reasons.map((r) => `<li>${esc(r.text)} <span class="pts">${r.points}/${r.max}</span></li>`).join("")}</ul></div>`).join("");
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Token Score API</title><style>${CSS}</style></head><body><main>
-<h1>Token Score API</h1><p class="muted">A health score from 0 to 100 for any token CoinGecko tracks onchain, with the reasons: liquidity depth, trading, pools, recent activity and steadiness. Paid per call in USDC over x402, by people or AI agents, with no account or API key.</p>
-<pre>GET /api/score/base/0x940181a94A35A4569E4529A3CDfB74e38FD98631
+  const cards = examples.map((x) => x.error ? `<section class="panel"><p class="empty">${esc(x.id)}: ${esc(x.error)}</p></section>` : `<section class="panel"><div style="display:flex;align-items:center;gap:16px"><div style="width:68px;height:68px;border-radius:16px;display:grid;place-items:center;font-size:1.7rem;font-weight:700;color:#fff;background:${GRADE[x.grade] || "var(--muted)"}" aria-label="Score ${x.score}, grade ${x.grade}">${x.score}</div><div><h3>${esc(x.name)} (${esc(x.symbol)})</h3><span class="muted">${esc(x.network)} · ${usd(x.priceUsd)} · grade ${x.grade}</span></div></div>
+<table style="margin-top:10px">${x.reasons.map((r) => `<tr><td>${esc(r.text)}</td><td class="n muted">${r.points}/${r.max}</td></tr>`).join("")}</table></section>`).join("");
+  const body = `<pre>GET /api/score/base/0x940181a94A35A4569E4529A3CDfB74e38FD98631
 → 402 Payment Required (the price is in the response)
 → pay with any x402 client, call again
 → {"score": 87, "grade": "A", "reasons": [...]}</pre>
-<h2 style="font-size:1.05rem">Examples</h2>${cards}
-<details class="card"><summary>What the data cost this app</summary>${ledgerHtml(s.g, esc)}</details>
-<footer>A quick read of liquidity and trading, not financial advice or an audit. ${ATTRIBUTION}.</footer></main></body></html>`;
+<h2>Examples</h2><div class="grid">${cards}</div>
+<p class="muted" style="font-size:13.5px">A quick read of liquidity and trading, not financial advice or an audit.</p>`;
+  return shell({
+    title: "Token Score API", g: s.g, body, meterTitle: "What the data cost this app",
+    sub: "A health score from 0 to 100 for any token CoinGecko tracks onchain, with the reasons: liquidity depth, trading, pools, recent activity and steadiness. Paid per call in USDC over x402, by people or AI agents, with no account or API key.",
+  });
 }
 
 if (process.argv[1] === import.meta.filename) {
