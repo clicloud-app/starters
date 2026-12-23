@@ -61,6 +61,7 @@ test("asks the model with the rules and reads its JSON", async () => {
   assert.equal((await m.judge("Be strict.", { input: "hi", label: "greeting" })).verdict, "keep");
   assert.match(sent.messages[1].content, /Rules:\nBe strict\.[\s\S]*Its label:\ngreeting/);
   assert.equal(sent.temperature, 0);
+  assert.deepEqual(sent.response_format, { type: "json_object" });
 });
 
 test("asks again without JSON mode when a provider refuses it (Anthropic's OpenAI-compatible API)", async () => {
@@ -68,11 +69,12 @@ test("asks again without JSON mode when a provider refuses it (Anthropic's OpenA
   const m = makeModel({ OPENAI_API_KEY: "k" }, async (_u, init) => {
     const b = JSON.parse(init.body); bodies.push(b);
     if (b.response_format) return { ok: false, status: 400, json: async () => ({ error: { message: "response_format.type: Input should be 'json_schema'" } }) };
+    if ("temperature" in b) return { ok: false, status: 400, json: async () => ({ error: { message: "`temperature` is deprecated for this model." } }) };
     return { ok: true, json: async () => ({ choices: [{ message: { content: 'Here you go: {"verdict":"discard","reason":"spam","confidence":0.95}' } }] }) };
   });
   assert.equal((await m.judge("r", { input: "x" })).verdict, "discard");
   await m.judge("r", { input: "y" });
-  assert.deepEqual(bodies.map((b) => !!b.response_format), [true, false, false]);
+  assert.deepEqual(bodies.map((b) => [!!b.response_format, "temperature" in b]), [[true, true], [false, true], [false, false], [false, false]]);
 });
 
 // The whole loop on a real Postgres when TEST_DATABASE_URL is set.

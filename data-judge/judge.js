@@ -153,29 +153,33 @@ export function exportDataset(dataset, rows, cfg) {
 }
 
 /** Asks an OpenAI-compatible model to judge one item. */
+/**
+ * Optional request settings some OpenAI-compatible APIs refuse (Anthropic's rejects JSON mode, and newer
+ * models reject temperature). When a provider says no to one, it's dropped and the call is made again.
+ */
+const OPTIONAL = { response_format: { type: "json_object" }, temperature: 0 };
+
 export function makeModel(env, fetchFn = fetch) {
-  let jsonModeOk = true;
+  const send = { ...OPTIONAL };
   const base = (env.OPENAI_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, "");
   return {
     ready: !!env.OPENAI_API_KEY,
     model: env.AI_MODEL || "gpt-4o-mini",
     async judge(rules, item) {
-      const ask = (jsonMode) => fetchFn(`${base}/chat/completions`, {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${env.OPENAI_API_KEY}` },
-        body: JSON.stringify({ model: env.AI_MODEL || "gpt-4o-mini", max_tokens: 400, temperature: 0, ...(jsonMode ? { response_format: { type: "json_object" } } : {}), messages: prompt(rules, item) }),
-        signal: AbortSignal.timeout(60_000),
-      });
-      // JSON mode where the provider has it; some OpenAI-compatible APIs (Anthropic's) refuse it, so ask again without.
-      let r = await ask(jsonModeOk);
-      let j = await r.json().catch(() => ({}));
-      if (!r.ok && r.status === 400 && jsonModeOk && /response_format/i.test(j?.error?.message ?? "")) {
-        jsonModeOk = false;
-        r = await ask(false);
-        j = await r.json().catch(() => ({}));
+      for (;;) {
+        const r = await fetchFn(`${base}/chat/completions`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${env.OPENAI_API_KEY}` },
+          body: JSON.stringify({ model: env.AI_MODEL || "gpt-4o-mini", max_tokens: 400, ...send, messages: prompt(rules, item) }),
+          signal: AbortSignal.timeout(60_000),
+        });
+        const j = await r.json().catch(() => ({}));
+        const msg = j?.error?.message ?? "";
+        const refused = r.status === 400 && Object.keys(send).find((k) => msg.includes(k));
+        if (refused) { delete send[refused]; continue; }
+        if (!r.ok) throw Object.assign(new Error(msg || `The model answered ${r.status}`), { status: r.status });
+        return parseVerdict(j.choices?.[0]?.message?.content ?? "");
       }
-      if (!r.ok) throw Object.assign(new Error(j?.error?.message ?? `The model answered ${r.status}`), { status: r.status });
-      return parseVerdict(j.choices?.[0]?.message?.content ?? "");
     },
   };
 }
