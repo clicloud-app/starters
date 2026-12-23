@@ -73,3 +73,13 @@ test("falls back to the free APIs when CLI can't pay, and records why", async ()
   assert.match(g.ledger[0].error, /No USDC/);
   assert.equal(g.totals.paid, 0);
 });
+
+test("an uncharged 5xx from the x402 API falls back to the free API", async () => {
+  const fetchFn = async (url) => String(url).startsWith("https://pay")
+    ? { ok: true, status: 200, json: async () => ({ status: 502, body: "bad gateway", paid: null }) }
+    : { ok: true, status: 200, text: async () => JSON.stringify({ data: [] }) };
+  const g = gecko({ CLI_PAY_URL: "https://pay/fetch", CLI_PAY_TOKEN: "t" }, fetchFn);
+  assert.deepEqual(await g.get("onchain/networks/base/trending_pools"), { data: [] });
+  assert.match(g.ledger[0].via, /GeckoTerminal\), as paying failed/);
+  assert.match(g.ledger[0].error, /answered 502/);
+});

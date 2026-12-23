@@ -81,6 +81,8 @@ export function gecko(env = process.env, fetchFn = fetch, now = () => Date.now()
         status = out.status;
         text = out.bodyEncoding === "base64" ? Buffer.from(out.body, "base64").toString("utf8") : out.body;
         costMicro = out.paid ? Number(out.paid.amount || 0) + Number(out.paid.fee || 0) : 0;
+        // CoinGecko's x402 API is experimental: an error it didn't charge for falls back to the free API too.
+        if (status >= 500 && !costMicro) throw Object.assign(new Error(`CoinGecko's x402 API answered ${status}`), { status, payFailed: true });
       } else {
         const res = await fetchFn(url, { headers: r.headers, signal: AbortSignal.timeout(20_000) });
         status = res.status;
