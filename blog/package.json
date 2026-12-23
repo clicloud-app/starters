@@ -1,0 +1,15 @@
+{
+  "name": "cli-starter-blog",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test.mjs"
+  },
+  "dependencies": {
+    "marked": "18.4.4"
+  },
+  "engines": {
+    "node": ">=22 <23"
+  }
+}

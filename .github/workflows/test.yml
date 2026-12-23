@@ -1,0 +1,32 @@
+# Runs each Node starter's own tests (node --test), with a Postgres for the ones that use one.
+name: test
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+jobs:
+  node:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: starter, POSTGRES_PASSWORD: starter, POSTGRES_DB: starters }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U starter" --health-interval 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://starter:starter@localhost:5432/starters
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Test every starter that has test.mjs
+        run: |
+          set -e
+          for dir in */; do
+            d=${dir%/}
+            [ -f "$d/test.mjs" ] || continue
+            echo "::group::$d"
+            (cd "$d" && npm ci --no-audit --no-fund && node --test test.mjs)
+            echo "::endgroup::"
+          done

@@ -1,0 +1,16 @@
+{
+  "name": "cli-starter-usdc-checkout",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test.mjs"
+  },
+  "dependencies": {
+    "pg": "8.23.1",
+    "viem": "2.58.15"
+  },
+  "engines": {
+    "node": ">=22 <23"
+  }
+}

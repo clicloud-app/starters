@@ -2,7 +2,7 @@
 version: 2
 updates:
   - package-ecosystem: npm
-    directories: ["/nextjs-postgres", "/discord-bot", "/waitlist", "/ai-chat", "/landing-page"]
+    directories: ["/nextjs-postgres", "/discord-bot", "/waitlist", "/ai-chat", "/landing-page", "/blog", "/url-shortener", "/webhook-inbox", "/contact-form", "/rest-api", "/x402-api", "/token-gate", "/base-indexer", "/mint-page", "/usdc-checkout"]
     schedule: { interval: weekly, day: monday }
     groups:
       minor-and-patch: { update-types: [minor, patch] }

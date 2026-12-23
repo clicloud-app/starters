@@ -1,0 +1,13 @@
+{
+  "name": "cli-starter-link-in-bio",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test.mjs"
+  },
+  "dependencies": {},
+  "engines": {
+    "node": ">=22 <23"
+  }
+}
