@@ -39,10 +39,10 @@ export function gecko(env = process.env, fetchFn = fetch, now = () => Date.now()
   const ledger = [];
   const totals = { calls: 0, paid: 0, spentMicro: 0, failed: 0 };
 
-  function route(path) {
+  function route(path, opts = {}) {
     const p = path.replace(/^\//, "");
     if (key) return { via: plan === "pro" ? "api-key (pro)" : "api-key (demo)", url: `${plan === "pro" ? PRO : DEMO}/${p}`, headers: { [plan === "pro" ? "x-cg-pro-api-key" : "x-cg-demo-api-key"]: key } };
-    if (pay && sellsOverX402(p)) return { via: "x402", url: `${PRO}/x402/${p}`, headers: {} };
+    if (pay && !opts.free && sellsOverX402(p)) return { via: "x402", url: `${PRO}/x402/${p}`, headers: {} };
     if (p.startsWith("onchain/")) return { via: "free (GeckoTerminal)", url: `${GT}/${p.slice("onchain/".length)}`, headers: { accept: "application/json;version=20230302" } };
     return { via: "free (CoinGecko)", url: `${DEMO}/${p}`, headers: {} };
   }
@@ -56,16 +56,28 @@ export function gecko(env = process.env, fetchFn = fetch, now = () => Date.now()
   }
 
   async function get(path, query = {}) {
-    const r = route(path);
+    try {
+      return await call(route(path), path, query);
+    } catch (e) {
+      // CLI couldn't pay (no USDC in the project yet, daily cap reached, wallet not set up): answer from
+      // the free APIs this time instead of failing, and keep the reason in the ledger.
+      if (!e.payFailed) throw e;
+      return call({ ...route(path, { free: true }), note: e.message }, path, query);
+    }
+  }
+
+  async function call(r, path, query) {
     const qs = new URLSearchParams(Object.entries(query).filter(([, v]) => v !== undefined && v !== null && v !== "").map(([k, v]) => [k, String(v)])).toString();
     const url = qs ? `${r.url}?${qs}` : r.url;
     const at = now();
+    const p = `/${path.replace(/^\//, "")}`;
+    const via = r.note ? `${r.via}, as paying failed` : r.via;
     let status, text, costMicro = 0;
     try {
       if (r.via === "x402") {
         const res = await fetchFn(pay.url, { method: "POST", headers: { authorization: `Bearer ${pay.token}`, "content-type": "application/json" }, body: JSON.stringify({ url, method: "GET", maxPrice }), signal: AbortSignal.timeout(45_000) });
         const out = await res.json().catch(() => ({}));
-        if (!res.ok) throw Object.assign(new Error(out?.error?.message || `CLI couldn't pay for the request (${res.status})`), { status: res.status, code: out?.error?.code });
+        if (!res.ok) throw Object.assign(new Error(out?.error?.message || `CLI couldn't pay for the request (${res.status})`), { status: res.status, code: out?.error?.code, payFailed: true });
         status = out.status;
         text = out.bodyEncoding === "base64" ? Buffer.from(out.body, "base64").toString("utf8") : out.body;
         costMicro = out.paid ? Number(out.paid.amount || 0) + Number(out.paid.fee || 0) : 0;
@@ -75,11 +87,11 @@ export function gecko(env = process.env, fetchFn = fetch, now = () => Date.now()
         text = await res.text();
       }
       const ok = status >= 200 && status < 300;
-      note({ at, path: `/${path.replace(/^\//, "")}`, via: r.via, status, ok, costMicro });
+      note({ at, path: p, via, status, ok, costMicro, ...(r.note ? { error: String(r.note).slice(0, 200) } : {}) });
       if (!ok) throw Object.assign(new Error(status === 429 ? "CoinGecko's rate limit: slow down, add an API key, or turn on paying for APIs" : `CoinGecko answered ${status}`), { status });
       return JSON.parse(text);
     } catch (e) {
-      if (status === undefined) note({ at, path: `/${path.replace(/^\//, "")}`, via: r.via, status: e.status ?? 0, ok: false, costMicro: 0, error: String(e.message).slice(0, 200) });
+      if (status === undefined) note({ at, path: p, via, status: e.status ?? 0, ok: false, costMicro: 0, error: String(e.message).slice(0, 200) });
       throw e;
     }
   }
@@ -122,6 +134,6 @@ export async function notify(env, text, fetchFn = fetch) {
 
 /** A small "what your data cost" table, for any starter's page. */
 export function ledgerHtml(g, esc) {
-  const rows = g.ledger.slice(0, 12).map((e) => `<tr><td>${new Date(e.at).toISOString().slice(11, 19)}</td><td><code>${esc(e.path.length > 60 ? e.path.slice(0, 57) + "…" : e.path)}</code></td><td>${esc(e.via)}</td><td class="n">${e.ok ? (e.costMicro ? micro(e.costMicro) : "free") : `<span class="bad">${esc(String(e.status || "error"))}</span>`}</td></tr>`).join("");
+  const rows = g.ledger.slice(0, 12).map((e) => `<tr><td>${new Date(e.at).toISOString().slice(11, 19)}</td><td><code>${esc(e.path.length > 60 ? e.path.slice(0, 57) + "…" : e.path)}</code></td><td${e.error ? ` title="${esc(e.error)}"` : ""}>${esc(e.via)}</td><td class="n">${e.ok ? (e.costMicro ? micro(e.costMicro) : "free") : `<span class="bad">${esc(String(e.status || "error"))}</span>`}</td></tr>`).join("");
   return `<p class="muted">Data: ${esc(g.mode)} · ${g.totals.calls} calls${g.totals.paid ? ` · ${g.totals.paid} paid, ${micro(g.totals.spentMicro)} in all` : ""}</p>${rows ? `<table class="ledger"><tr><th>Time (UTC)</th><th>Request</th><th>How</th><th class="n">Cost</th></tr>${rows}</table>` : ""}`;
 }

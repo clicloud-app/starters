@@ -39,8 +39,13 @@ test("errors are recorded and explained", async () => {
   const g = gecko({}, async () => ({ ok: false, status: 429, text: async () => "slow down" }));
   await assert.rejects(g.get("simple/price"), /rate limit/);
   assert.equal(g.totals.failed, 1);
-  const p = gecko({ CLI_PAY_URL: "https://pay", CLI_PAY_TOKEN: "t" }, async () => ({ ok: false, status: 403, json: async () => ({ error: { code: "SPEND_CAP_EXCEEDED", message: "Daily cap reached" } }) }));
-  await assert.rejects(p.get("simple/price"), /Daily cap/);
+  // Paying fails and the free fallback is rate-limited too: the caller sees the fallback's error,
+  // and the ledger keeps why paying failed.
+  const p = gecko({ CLI_PAY_URL: "https://pay", CLI_PAY_TOKEN: "t" }, async (u) => String(u) === "https://pay"
+    ? { ok: false, status: 403, json: async () => ({ error: { code: "SPEND_CAP_EXCEEDED", message: "Daily cap reached" } }) }
+    : { ok: false, status: 429, text: async () => "slow down" });
+  await assert.rejects(p.get("simple/price"), /rate limit/);
+  assert.match(p.ledger[0].error, /Daily cap/);
 });
 
 test("formatting and notifications", async () => {
@@ -49,4 +54,22 @@ test("formatting and notifications", async () => {
   const r = await notify({ TELEGRAM_BOT_TOKEN: "b", TELEGRAM_CHAT_ID: "1", DISCORD_WEBHOOK_URL: "https://discord.example/x" }, "hi", async (u, init) => { sent.push([u, JSON.parse(init.body)]); return { ok: true }; });
   assert.deepEqual(r, [["telegram", true], ["discord", true]]);
   assert.equal(sent[0][1].chat_id, "1");
+});
+
+test("falls back to the free APIs when CLI can't pay, and records why", async () => {
+  const calls = [];
+  const fetchFn = async (url, init) => {
+    calls.push(String(url));
+    if (String(url).startsWith("https://pay.example")) return new Response(JSON.stringify({ error: { code: "INSUFFICIENT_FUNDS", message: "No USDC in this project" } }), { status: 402 });
+    return new Response(JSON.stringify({ bitcoin: { usd: 1 } }), { status: 200 });
+  };
+  const g = gecko({ CLI_PAY_URL: "https://pay.example/fetch", CLI_PAY_TOKEN: "t" }, fetchFn);
+  const out = await g.get("simple/price", { ids: "bitcoin", vs_currencies: "usd" });
+  assert.equal(out.bitcoin.usd, 1);
+  assert.equal(calls.length, 2);
+  assert.match(calls[1], /api\.coingecko\.com/);
+  assert.equal(g.ledger[0].ok, true);
+  assert.match(g.ledger[0].via, /as paying failed/);
+  assert.match(g.ledger[0].error, /No USDC/);
+  assert.equal(g.totals.paid, 0);
 });
