@@ -25,7 +25,7 @@ export function score(token, pools, now = Date.now()) {
   const reasons = [];
   let s = 0;
   const add = (pts, max, text) => { s += pts; reasons.push({ points: Math.round(pts), max, text }); };
-  const fdv = Number(a.fdv_usd), mcap = a.market_cap_usd == null ? null : Number(a.market_cap_usd), liq = Number(a.total_reserve_in_usd), vol = Number(a.volume_usd?.h24);
+  const fdv = Number(a.fdv_usd), mcap = a.market_cap_usd == null ? null : Number(a.market_cap_usd), liq = Math.max(Number(a.total_reserve_in_usd) || 0, pools.reduce((n, p) => n + (Number(p.attributes?.reserve_in_usd) || 0), 0)), vol = Number(a.volume_usd?.h24);
   const base = mcap || fdv;
 
   const depth = base > 0 && liq > 0 ? liq / base : 0;

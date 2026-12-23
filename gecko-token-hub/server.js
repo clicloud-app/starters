@@ -33,7 +33,9 @@ export function makeHub(env, g = gecko(env)) {
     cache = {
       name: t.name, symbol: t.symbol, address: t.address, network, image: safeUrl(t.image_url), coingeckoId: t.coingecko_coin_id || null,
       priceUsd: Number(t.price_usd), change24h: pools[0]?.change24h ?? null, fdv: Number(t.fdv_usd), marketCap: t.market_cap_usd == null ? null : Number(t.market_cap_usd),
-      liquidity: Number(t.total_reserve_in_usd), volume24h: Number(t.volume_usd?.h24), supply: Number(t.normalized_total_supply ?? NaN), pools, updatedAt: new Date().toISOString(),
+      // Pool liquidity counts both sides of each pool, as GeckoTerminal shows it; the token's own
+      // total_reserve_in_usd counts only this token's side, so it reads far lower.
+      liquidity: Math.max(Number(t.total_reserve_in_usd) || 0, pools.reduce((n, p) => n + (p.liquidity || 0), 0)), volume24h: Number(t.volume_usd?.h24), supply: Number(t.normalized_total_supply ?? NaN), pools, updatedAt: new Date().toISOString(),
     };
     at = Date.now();
     return cache;
