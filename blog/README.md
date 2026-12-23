@@ -4,6 +4,8 @@ A Markdown blog with an RSS feed. Every file in `posts/` is a post; no database.
 
 [![Deploy to CLI](https://api.clicloud.app/v1/deploy-button.svg)](https://app.clicloud.app/deploy?template=starter-blog)
 
+Step by step with screenshots: [the blog guide](https://github.com/clicloud-app/guides-and-demos/tree/main/demos/blog).
+
 ## Variables
 
 | Variable | What it's for |

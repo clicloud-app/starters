@@ -4,6 +4,8 @@ Holders of your token or NFT on Base sign in with their wallet and see members-o
 
 [![Deploy to CLI](https://api.clicloud.app/v1/deploy-button.svg)](https://app.clicloud.app/deploy?template=base-token-gate)
 
+Step by step with screenshots: [the token-gate guide](https://github.com/clicloud-app/guides-and-demos/tree/main/demos/base-token-gate).
+
 ## Variables
 
 | Variable | What it's for |

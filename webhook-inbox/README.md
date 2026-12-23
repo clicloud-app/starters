@@ -4,6 +4,8 @@ See exactly what Stripe, GitHub, Shopify or any service sends to a webhook, befo
 
 [![Deploy to CLI](https://api.clicloud.app/v1/deploy-button.svg)](https://app.clicloud.app/deploy?template=starter-webhook-inbox)
 
+Step by step with screenshots: [the webhook-inbox guide](https://github.com/clicloud-app/guides-and-demos/tree/main/demos/webhook-inbox).
+
 ## Variables
 
 | Variable | What it's for |

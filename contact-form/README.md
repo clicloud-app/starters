@@ -4,6 +4,8 @@ A contact page that saves messages and emails them to you. Post to it from your 
 
 [![Deploy to CLI](https://api.clicloud.app/v1/deploy-button.svg)](https://app.clicloud.app/deploy?template=starter-contact-form)
 
+Step by step with screenshots: [the contact-form guide](https://github.com/clicloud-app/guides-and-demos/tree/main/demos/contact-form).
+
 ## Variables
 
 | Variable | What it's for |

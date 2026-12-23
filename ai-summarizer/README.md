@@ -4,6 +4,8 @@ Paste text or a link and get a short summary and key points. A page for people a
 
 [![Deploy to CLI](https://api.clicloud.app/v1/deploy-button.svg)](https://app.clicloud.app/deploy?template=starter-ai-summarizer)
 
+Step by step with screenshots: [the ai-summarizer guide](https://github.com/clicloud-app/guides-and-demos/tree/main/demos/ai-summarizer).
+
 ## Variables
 
 | Variable | What it's for |

@@ -4,6 +4,8 @@ Sell an API per call in USDC on Base. CLI's paywall takes the payment before a r
 
 [![Deploy to CLI](https://api.clicloud.app/v1/deploy-button.svg)](https://app.clicloud.app/deploy?template=base-x402-api)
 
+Step by step with screenshots: [the x402-api guide](https://github.com/clicloud-app/guides-and-demos/tree/main/demos/base-x402-api).
+
 ## Variables
 
 | Variable | What it's for |

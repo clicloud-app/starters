@@ -4,6 +4,8 @@ A Telegram bot that answers with an AI model (CLI's AI models or your OpenAI key
 
 [![Deploy to CLI](https://api.clicloud.app/v1/deploy-button.svg)](https://app.clicloud.app/deploy?template=starter-telegram-bot)
 
+Step by step with screenshots: [the telegram-bot guide](https://github.com/clicloud-app/guides-and-demos/tree/main/demos/telegram-bot).
+
 ## Variables
 
 | Variable | What it's for |

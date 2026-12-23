@@ -4,6 +4,8 @@ A JSON API with create, read, update and delete on Postgres, behind an API key. 
 
 [![Deploy to CLI](https://api.clicloud.app/v1/deploy-button.svg)](https://app.clicloud.app/deploy?template=starter-rest-api)
 
+Step by step with screenshots: [the rest-api guide](https://github.com/clicloud-app/guides-and-demos/tree/main/demos/rest-api).
+
 ## Variables
 
 | Variable | What it's for |

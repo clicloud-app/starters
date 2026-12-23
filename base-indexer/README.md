@@ -4,6 +4,8 @@ Indexes every transfer of an ERC-20 on Base into Postgres: top holders, recent t
 
 [![Deploy to CLI](https://api.clicloud.app/v1/deploy-button.svg)](https://app.clicloud.app/deploy?template=base-token-indexer)
 
+Step by step with screenshots: [the base-indexer guide](https://github.com/clicloud-app/guides-and-demos/tree/main/demos/base-token-indexer).
+
 ## Variables
 
 | Variable | What it's for |

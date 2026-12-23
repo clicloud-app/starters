@@ -4,6 +4,8 @@ Payment links in USDC on Base: make a link, share it, and see it marked paid whe
 
 [![Deploy to CLI](https://api.clicloud.app/v1/deploy-button.svg)](https://app.clicloud.app/deploy?template=base-usdc-checkout)
 
+Step by step with screenshots: [the usdc-checkout guide](https://github.com/clicloud-app/guides-and-demos/tree/main/demos/base-usdc-checkout).
+
 ## Variables
 
 | Variable | What it's for |
