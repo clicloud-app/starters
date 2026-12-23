@@ -9,6 +9,8 @@ STARTERS = ["api-storefront", "lending-sentinel", "guarded-trader", "base-keeper
 KIT = sorted(Path(__file__).parent.glob("kit_*.py"))
 NODE_STARTERS = ["x402-api", "token-gate", "base-indexer", "mint-page", "usdc-checkout"]
 NODE_KIT = Path(__file__).parent / "chain.js"
+GECKO_STARTERS = ["gecko-agent", "gecko-portfolio", "gecko-pool-radar", "gecko-token-score", "gecko-token-hub", "gecko-market-brief"]
+GECKO_KIT = Path(__file__).parent / "gecko.js"
 
 if __name__ == "__main__":
     for s in STARTERS:
@@ -17,5 +19,9 @@ if __name__ == "__main__":
         for f in KIT:
             shutil.copyfile(f, d / f.name)
     for s in NODE_STARTERS:
+        shutil.copyfile(NODE_KIT, ROOT / s / NODE_KIT.name)
+    for s in GECKO_STARTERS:
+        shutil.copyfile(GECKO_KIT, ROOT / s / GECKO_KIT.name)
+    for s in ["gecko-portfolio"]:
         shutil.copyfile(NODE_KIT, ROOT / s / NODE_KIT.name)
     print(f"Copied {len(KIT)} kit files into {len(STARTERS)} starters, and chain.js into {len(NODE_STARTERS)}.")

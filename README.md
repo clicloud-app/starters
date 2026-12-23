@@ -28,6 +28,12 @@ public repository `clicloud-app/starters`; each template points at one subfolder
 | `mint-page` | NFT mint page | Collectors mint your collection from their own wallet |
 | `usdc-checkout` | USDC checkout | Payment links in USDC, marked paid when the money arrives, with signed webhooks |
 | `data-judge` | Data Judge | An AI judge for training data with blind human checks; inspired by [Sapien](https://www.sapien.io) |
+| `gecko-agent` | Gecko Agent Kit | A market agent that runs around the clock and pays for its own CoinGecko data. |
+| `gecko-portfolio` | Gecko Portfolio | What your Base wallets hold and what it's worth, priced by CoinGecko, with an alert when the total moves. |
+| `gecko-pool-radar` | Gecko Pool Radar + Postgres | Watches new liquidity pools on Base (or any network) through CoinGecko's GeckoTerminal data, keeps the ones that pass your filters, takes a closer look at each token, and posts them to Telegram or Discord with a live chart page. |
+| `gecko-token-score` | Gecko Token Score API | A paid API: a health score from 0 to 100 for any token CoinGecko tracks onchain, with the reasons (liquidity depth, trading, pools, recent activity, steadiness). |
+| `gecko-token-hub` | Gecko Token Hub | A home page for a token, live from CoinGecko: price, market cap, liquidity, volume, pools and a live chart, with your project's description, links and a buy button, on your own domain.. |
+| `gecko-market-brief` | Gecko Market Brief + Postgres | A short daily market brief, written by an AI model from live CoinGecko data and posted to Telegram or Discord, with a public archive page. |
 
 Every app listens on `$PORT` and answers `GET /health`, which is how CLI knows it's up.
 
@@ -51,8 +57,14 @@ Each button opens CLI with the starter ready to deploy: you see what it is and w
 | NFT mint page | [![Deploy to CLI](https://api.clicloud.app/v1/deploy-button.svg)](https://app.clicloud.app/deploy?template=base-mint-page) |
 | USDC checkout | [![Deploy to CLI](https://api.clicloud.app/v1/deploy-button.svg)](https://app.clicloud.app/deploy?template=base-usdc-checkout) |
 | Data Judge | [![Deploy to CLI](https://api.clicloud.app/v1/deploy-button.svg)](https://app.clicloud.app/deploy?template=starter-data-judge) |
+| Gecko Agent Kit | [![Deploy to CLI](https://api.clicloud.app/v1/deploy-button.svg)](https://app.clicloud.app/deploy?template=starter-gecko-agent) |
+| Gecko Portfolio | [![Deploy to CLI](https://api.clicloud.app/v1/deploy-button.svg)](https://app.clicloud.app/deploy?template=starter-gecko-portfolio) |
+| Gecko Pool Radar + Postgres | [![Deploy to CLI](https://api.clicloud.app/v1/deploy-button.svg)](https://app.clicloud.app/deploy?template=starter-gecko-pool-radar) |
+| Gecko Token Score API | [![Deploy to CLI](https://api.clicloud.app/v1/deploy-button.svg)](https://app.clicloud.app/deploy?template=starter-gecko-token-score) |
+| Gecko Token Hub | [![Deploy to CLI](https://api.clicloud.app/v1/deploy-button.svg)](https://app.clicloud.app/deploy?template=starter-gecko-token-hub) |
+| Gecko Market Brief + Postgres | [![Deploy to CLI](https://api.clicloud.app/v1/deploy-button.svg)](https://app.clicloud.app/deploy?template=starter-gecko-market-brief) |
 
-The Base starters hold no private keys: they read Base, and anything that moves funds happens in the user's own wallet.
+The `gecko-*` starters use [CoinGecko](https://www.coingecko.com) data, paid per call over x402 from the CLI project's balance when "Paying for APIs" is on. The Base starters hold no private keys: they read Base, and anything that moves funds happens in the user's own wallet.
 
 ## Versions and security
 
