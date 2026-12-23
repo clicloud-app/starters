@@ -38,9 +38,10 @@ export function score(token, pools, now = Date.now()) {
   const deep = pools.filter((p) => Number(p.attributes?.reserve_in_usd) >= 50_000).length;
   add(Math.min(deep, 3) * 3 + Math.min(dexes.size, 2) * 3, 15, `${pools.length} top pool${pools.length === 1 ? "" : "s"} on ${dexes.size} DEX${dexes.size === 1 ? "" : "es"}, ${deep} with at least $50K.`);
 
-  const last = Number(a.last_trade_timestamp) * 1000 || Math.max(0, ...pools.map((p) => Date.parse(p.attributes?.last_trade_timestamp) || Number(p.attributes?.last_trade_timestamp) * 1000 || 0));
-  const hours = last ? (now - last) / 3_600_000 : Infinity;
-  add(hours <= 1 ? 15 : hours <= 24 ? 10 : hours <= 168 ? 4 : 0, 15, last ? `Last trade ${hours < 1 ? "within the hour" : hours < 48 ? `${Math.round(hours)} hours ago` : `${Math.round(hours / 24)} days ago`}.` : "No recent trades found.");
+  // Recent trading: trade counts across the top pools, from each pool's transactions by time window.
+  const trades = (w) => pools.reduce((n, p) => n + (Number(p.attributes?.transactions?.[w]?.buys) || 0) + (Number(p.attributes?.transactions?.[w]?.sells) || 0), 0);
+  const h1 = trades("h1"), h24 = trades("h24");
+  add(h1 >= 20 ? 15 : h1 >= 1 ? 10 : h24 >= 1 ? 4 : 0, 15, h24 ? `${h1.toLocaleString("en-US")} trade${h1 === 1 ? "" : "s"} in the last hour across its top pools, ${h24.toLocaleString("en-US")} in 24h.` : "No trades in its top pools in the last 24h.");
 
   const top = pools[0]?.attributes;
   const ch = Math.abs(Number(top?.price_change_percentage?.h24));

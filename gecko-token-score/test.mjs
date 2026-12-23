@@ -4,8 +4,9 @@ import { score, makeScorer, page } from "./server.js";
 import { gecko } from "./gecko.js";
 
 const now = Date.parse("2026-12-23T19:00:00Z");
-const tok = (over = {}) => ({ attributes: { address: "0xabc", name: "Good", symbol: "GOOD", price_usd: "1.5", fdv_usd: "100000000", market_cap_usd: "80000000", total_reserve_in_usd: "10000000", volume_usd: { h24: "5000000" }, last_trade_timestamp: String(now / 1000 - 60), ...over } });
-const pool = (reserve, dex, ch = "4") => ({ type: "pool", attributes: { reserve_in_usd: String(reserve), price_change_percentage: { h24: ch } }, relationships: { dex: { data: { id: dex } } } });
+const tok = (over = {}) => ({ attributes: { address: "0xabc", name: "Good", symbol: "GOOD", price_usd: "1.5", fdv_usd: "100000000", market_cap_usd: "80000000", total_reserve_in_usd: "10000000", volume_usd: { h24: "5000000" }, ...over } });
+const tx = (h1, h24) => ({ h1: { buys: h1, sells: 0 }, h24: { buys: h24, sells: 0 } });
+const pool = (reserve, dex, ch = "4", t = tx(30, 400)) => ({ type: "pool", attributes: { reserve_in_usd: String(reserve), price_change_percentage: { h24: ch }, transactions: t }, relationships: { dex: { data: { id: dex } } } });
 
 test("a deep, active, steady token scores high", () => {
   const r = score(tok(), [pool(6e6, "aerodrome"), pool(3e6, "uniswap"), pool(1e6, "uniswap")], now);
@@ -15,9 +16,9 @@ test("a deep, active, steady token scores high", () => {
 });
 
 test("thin, wash-traded, stale, wild tokens score low, with the reasons", () => {
-  const r = score(tok({ total_reserve_in_usd: "20000", volume_usd: { h24: "900000" }, market_cap_usd: null, last_trade_timestamp: String(now / 1000 - 30 * 86400) }), [pool(20000, "x", "-90")], now);
+  const r = score(tok({ total_reserve_in_usd: "20000", volume_usd: { h24: "900000" }, market_cap_usd: null }), [pool(20000, "x", "-90", tx(0, 0))], now);
   assert.ok(r.score < 20, String(r.score));
-  assert.match(r.reasons.map((x) => x.text).join(" "), /thin[\s\S]*wash trading[\s\S]*days ago[\s\S]*No verified market cap/);
+  assert.match(r.reasons.map((x) => x.text).join(" "), /thin[\s\S]*wash trading[\s\S]*No trades in its top pools[\s\S]*No verified market cap/);
 });
 
 test("the API validates input, calls CoinGecko once per minute per token, and the page shows examples", async () => {
