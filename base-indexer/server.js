@@ -115,7 +115,7 @@ export function makeHandler(db, indexer, env) {
         const [h, t] = await Promise.all([db.query("SELECT count(*)::int AS n FROM balances WHERE balance > 0"), db.query("SELECT count(*)::int AS n FROM transfers")]);
         return { token: { address: env.TOKEN_ADDRESS, ...info }, holders: h.rows[0].n, transfers: t.rows[0].n, startBlock: Number(await indexer.meta("start_block")), indexedTo: Number(await indexer.meta("indexed_to")), head: indexer.head === null ? null : Number(indexer.head), lastError: indexer.lastError };
       };
-      const holders = async (n) => (await db.query("SELECT address, balance::text FROM balances WHERE balance > 0 ORDER BY balance DESC LIMIT $1", [n])).rows.map((r) => ({ address: r.address, balance: fmt(r.balance) }));
+      const holders = async (n) => (await db.query("SELECT address, balance::text AS balance FROM balances WHERE balances.balance > 0 ORDER BY balances.balance DESC LIMIT $1", [n])).rows.map((r) => ({ address: r.address, balance: fmt(r.balance) }));
       const transfers = async (n, address) => {
         const a = address?.toLowerCase();
         const { rows } = a ? await db.query("SELECT * FROM transfers WHERE from_addr = $1 OR to_addr = $1 ORDER BY block DESC, log_index DESC LIMIT $2", [a, n]) : await db.query("SELECT * FROM transfers ORDER BY block DESC, log_index DESC LIMIT $1", [n]);

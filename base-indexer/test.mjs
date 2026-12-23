@@ -31,8 +31,11 @@ test("indexes transfers into Postgres once, even when a range is read twice", { 
 
   const h = makeHandler(db, ix, { TOKEN_ADDRESS: "0x" + "c".repeat(40) });
   const get = (path) => new Promise((ok) => h({ url: path, headers: {} }, { writeHead(s) { this.s = s; return this; }, end(b) { ok({ status: this.s, body: b }); } }));
+  // Sorted as numbers, not text: 99 must come after 999 and before 9.
+  const C = "0x" + "c".repeat(40), D = "0x" + "d".repeat(40);
+  await db.query("INSERT INTO balances (address, balance) VALUES ($1, 9900), ($2, 90)", [C, D]);
   const holders = JSON.parse((await get("/api/holders")).body).holders;
-  assert.deepEqual(holders[0], { address: A, balance: "9.99" });
+  assert.deepEqual(holders.map((x) => x.balance), ["99", "9.99", "0.9", "0.01"]);
   assert.equal(JSON.parse((await get(`/api/transfers?address=${B}`)).body).transfers.length, 3);
   assert.match((await get("/")).body, /Top holders/);
   await db.end();
